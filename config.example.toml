@@ -5,7 +5,7 @@
 [server]
 host = "mumble.example.com"
 port = 64738
-username = "Bot.Beacon"
+username = "BOT.Beacon"
 password = ""                # server password, if the server has one
 certfile = ""                # client certificate (PEM), needed for a registered bot user
 keyfile = ""                 # private key (PEM); leave empty if it is inside certfile
@@ -13,10 +13,11 @@ tokens = []                  # access tokens, e.g. ["beacon-token"], for channel
 reconnect_delay = 30         # seconds between reconnect attempts
 
 [beacon]
-# Channel to beep in. Use a name ("Beacon": first channel with this name)
-# or a path from the root ("Ops/Radio/Beacon"). "" or "/" means the root channel.
+# Channel to beep in. "/" (or "") is the root channel.
+# Other channels: a name ("Beacon": first channel with this name anywhere)
+# or a path from the root ("Ops/Radio/Beacon"). Names are case-sensitive.
 # This version supports exactly one channel.
-channels = ["Beacon"]
+channels = ["/"]
 interval = 60                # seconds from the start of one beep to the start of the next
 start_delay = 5              # seconds after joining the channel before the first beep
 

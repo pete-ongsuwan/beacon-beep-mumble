@@ -1,26 +1,34 @@
-"""Small fixes for pymumble 1.6.1, the latest release on PyPI.
+"""Small fixes and helpers for pymumble 1.6.1, the latest release on PyPI.
 
 1. pymumble calls `ssl.wrap_socket()`, which Python 3.12 removed. We give its
    module an `ssl` object whose `wrap_socket()` uses an SSLContext instead.
    Behaviour is the same as before: TLS client, server certificate NOT verified
    (Mumble servers mostly use self-signed certificates), optional client certificate.
 2. The reconnect delay is a module constant in pymumble; we make it configurable.
+3. The bitrate math that matches pymumble's bandwidth handling.
 """
 
 from __future__ import annotations
 
 import ssl
 import types
+from typing import Any
 
-# Same values as pymumble_py3.constants. They are copied here because importing
-# pymumble also imports opuslib, which fails when libopus is not installed
-# (this keeps --check-config and the tests usable without libopus).
+# A pymumble_py3.Mumble object. pymumble is not imported for type hints, because
+# importing it also imports opuslib, which fails when libopus is not installed.
+MumbleClient = Any
+
+# Same values as pymumble_py3.constants, copied for the same reason (this keeps
+# --check-config and the tests usable without libopus).
 CONN_STATE_NOT_CONNECTED = 0
-CONN_STATE_AUTHENTICATING = 1
 CONN_STATE_CONNECTED = 2
-CONN_STATE_FAILED = 3
 CLBK_CONNECTED = "connected"
 CLBK_DISCONNECTED = "disconnected"
+
+# Bytes of overhead per audio packet, as counted by pymumble SoundOutput._set_bandwidth()
+# for audio sent through the TCP connection (pymumble has no UDP audio):
+# IP header 20 + TCP header 20 + TCP tunnel 6 + 3 per Opus frame (one frame per packet).
+_OVERHEAD_BYTES_PER_PACKET = 20 + 20 + 6 + 3
 
 
 def _wrap_socket(sock, keyfile=None, certfile=None, server_side=False, ssl_version=None,
@@ -47,12 +55,16 @@ def patch_pymumble(reconnect_delay: float) -> None:
     pm.PYMUMBLE_CONNECTION_RETRY_INTERVAL = reconnect_delay
 
 
-def opus_overhead_bps(packet_seconds: float) -> int:
-    """Protocol overhead that pymumble subtracts from the bandwidth to get the Opus bitrate.
+def opus_overhead_bps(packet_ms: int) -> int:
+    """Protocol overhead in bit/s that pymumble subtracts from the bandwidth.
 
-    Same formula as pymumble SoundOutput._set_bandwidth() for audio sent over TCP
-    (pymumble has no UDP audio): IP 20 + TCP 20 + tunnel 6 + 3 per frame, with
-    one Opus frame per packet.
+    Computed exactly like pymumble (from the packet length in seconds), so that
+    the Opus bitrate the bot asks for is the one pymumble gives to the encoder.
     """
-    per_packet = 20 + 3 + 20 + 6
-    return int(per_packet * 8 / packet_seconds)
+    packet_seconds = packet_ms / 1000
+    return int(_OVERHEAD_BYTES_PER_PACKET * 8 / packet_seconds)
+
+
+def max_opus_bitrate(server_max_bandwidth: int, packet_ms: int) -> int:
+    """Highest Opus bitrate the server allows at this packet length (never negative)."""
+    return max(server_max_bandwidth - opus_overhead_bps(packet_ms), 0)

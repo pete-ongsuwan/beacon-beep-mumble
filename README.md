@@ -76,7 +76,7 @@ because it can contain a password.
 | | `certfile`, `keyfile` | `""` | Client certificate and key (PEM), for a registered user |
 | | `tokens` | `[]` | Access tokens |
 | | `reconnect_delay` | `10` | Seconds between reconnect attempts |
-| `beacon` | `channels` | (required) | List with one channel: name (`"Beacon"`) or path (`"Ops/Radio/Beacon"`) |
+| `beacon` | `channels` | (required) | List with one channel: `"/"` (root), a name (`"Beacon"`) or a path (`"Ops/Radio/Beacon"`) |
 | | `interval` | `60` | Seconds from one beep to the next |
 | | `start_delay` | `2` | Seconds after joining before the first beep |
 | `tone` | `frequency` | `1000` | Hz |
@@ -158,12 +158,17 @@ installs to `/opt/mumble-beacon`, which already has correct labels. More details
 
 ```
 mumble-beacon --config FILE              run (used by the service)
-mumble-beacon --config FILE --once       connect, send one beep, exit
+mumble-beacon --config FILE --once       connect, send one beep, exit (gives up after 30 s)
 mumble-beacon --config FILE --check-config
 mumble-beacon --config FILE --register
 ```
 
-Exit codes: 0 OK, 1 connection or beep failed, 2 config error, 3 libopus not found.
+Exit codes: 0 OK, 1 connection or beep failed, 2 config error, 3 libopus not found
+([beacon/exit_codes.py](beacon/exit_codes.py)).
+
+If the configured channel does not exist, the bot stays connected, logs
+`channel '...' not found on the server` and `beep skipped` at every beep, and joins the
+channel as soon as it exists. It does not beep in another channel.
 
 ## Notes
 

@@ -2,6 +2,7 @@
 
 A Target decides how the bot's audio reaches the configured channel(s).
 The bot calls `reset()` after every (re)connection and `prepare()` before every beep.
+A target logs why it is not ready; the bot logs that the beep was skipped.
 
 Extension point for several channels on the same server
 -------------------------------------------------------
@@ -21,18 +22,22 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from abc import ABC, abstractmethod
-from typing import Any
+
+from .compat import MumbleClient
+from .waiting import wait_until
 
 log = logging.getLogger(__name__)
+
+ROOT_CHANNEL_ID = 0
+ROOT_CHANNEL_SPECS = ("", "/")
 
 
 class ChannelNotFound(Exception):
     pass
 
 
-def resolve_channel(mumble: Any, spec: str) -> dict:
+def resolve_channel(mumble: MumbleClient, spec: str) -> dict:
     """Find a channel by config spec.
 
     - ""  or "/"            -> root channel
@@ -40,38 +45,41 @@ def resolve_channel(mumble: Any, spec: str) -> dict:
     - "Ops/Radio/Beacon"    -> exact path from the root channel
     """
     spec = spec.strip()
-    if spec in ("", "/"):
-        return mumble.channels[0]
     try:
+        if spec in ROOT_CHANNEL_SPECS:
+            return mumble.channels[ROOT_CHANNEL_ID]
         if "/" in spec:
             parts = [p for p in spec.strip("/").split("/") if p]
             return mumble.channels.find_by_tree(parts)
         return mumble.channels.find_by_name(spec)
-    except Exception as e:  # pymumble raises UnknownChannelError
+    # pymumble raises UnknownChannelError; it is not imported here (needs libopus),
+    # so catch broadly. A missing root channel raises KeyError.
+    except Exception as e:
         raise ChannelNotFound(f"channel {spec!r} not found on the server") from e
 
 
-def current_channel_id(mumble: Any) -> int | None:
+def current_channel_id(mumble: MumbleClient) -> int | None:
+    """Channel the bot is in, or None while the server has not sent the bot's user yet."""
     me = mumble.users.myself
     if me is None:
         return None
-    return me.get("channel_id", 0)  # field is left out by the server for the root channel
+    return me.get("channel_id", ROOT_CHANNEL_ID)
 
 
 class Target(ABC):
-    def __init__(self, channels: list[str]):
-        self.channels = list(channels)
-
-    def reset(self, mumble: Any) -> None:
+    def reset(self, mumble: MumbleClient) -> None:
         """Called after each (re)connection, before the first prepare()."""
 
     @abstractmethod
-    def prepare(self, mumble: Any) -> bool:
-        """Make sure the next audio reaches the target. Return False to skip this beep."""
+    def prepare(self, mumble: MumbleClient) -> bool:
+        """Make sure the next audio reaches the target. Return False if it cannot.
+
+        Log the reason before returning False.
+        """
 
     @abstractmethod
     def describe(self) -> str:
-        ...
+        """Short text for log messages, e.g. "channel 'Beacon'"."""
 
 
 class ChannelTarget(Target):
@@ -79,7 +87,6 @@ class ChannelTarget(Target):
 
     def __init__(self, channel: str, move_timeout: float = 5.0,
                  stop_event: threading.Event | None = None):
-        super().__init__([channel])
         self.channel = channel
         self.move_timeout = move_timeout
         self.stop_event = stop_event or threading.Event()
@@ -87,14 +94,15 @@ class ChannelTarget(Target):
     def describe(self) -> str:
         return f"channel {self.channel!r}"
 
-    def reset(self, mumble: Any) -> None:
+    def reset(self, mumble: MumbleClient) -> None:
+        # Join at once after connecting, so that listeners see the bot in the channel.
         self.prepare(mumble)
 
-    def prepare(self, mumble: Any) -> bool:
+    def prepare(self, mumble: MumbleClient) -> bool:
         try:
             channel = resolve_channel(mumble, self.channel)
         except ChannelNotFound as e:
-            log.warning("%s; beep skipped", e)
+            log.warning("%s", e)
             return False
 
         target_id = channel["channel_id"]
@@ -103,16 +111,16 @@ class ChannelTarget(Target):
 
         log.info("joining %s (id %s)", self.describe(), target_id)
         channel.move_in()
+        return self._wait_for_move(mumble, target_id)
 
-        # Wait until the server confirms the move, so the beep goes to the right channel.
-        deadline = time.monotonic() + self.move_timeout
-        while time.monotonic() < deadline:
-            if current_channel_id(mumble) == target_id:
-                return True
-            if self.stop_event.wait(0.1):
-                return False
-        log.warning("could not join %s within %.0f s (check the Enter permission); "
-                    "beep skipped", self.describe(), self.move_timeout)
+    def _wait_for_move(self, mumble: MumbleClient, target_id: int) -> bool:
+        """Wait until the server confirms the move, so the beep goes to the right channel."""
+        if wait_until(lambda: current_channel_id(mumble) == target_id,
+                      self.move_timeout, self.stop_event):
+            return True
+        if not self.stop_event.is_set():
+            log.warning("could not join %s within %.0f s (check the Enter permission)",
+                        self.describe(), self.move_timeout)
         return False
 
 

@@ -86,6 +86,27 @@ def test_bad_toml(tmp_path):
         load_config(p)
 
 
+def test_unreadable_config_is_a_config_error(tmp_path):
+    # a directory cannot be read as a file: OSError other than FileNotFoundError
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_config(tmp_path)
+
+
+def test_invalid_certificate_is_a_config_error(tmp_path):
+    # F3: a bad certificate is reported when the config is checked, not at connect time
+    cert = tmp_path / "bot.pem"
+    cert.write_text("not a certificate", encoding="utf-8")
+    with pytest.raises(ConfigError, match="cannot load the client certificate"):
+        parse_config(with_values("server", certfile=str(cert)))
+
+
+def test_missing_keyfile_is_reported(tmp_path):
+    cert = tmp_path / "bot.pem"
+    cert.write_text("x", encoding="utf-8")
+    with pytest.raises(ConfigError, match="keyfile not found"):
+        parse_config(with_values("server", certfile=str(cert), keyfile=str(tmp_path / "no.key")))
+
+
 def test_secrets_hidden():
     cfg = parse_config(with_values("server", password="secret", tokens=["t1"]))
     shown = cfg.to_dict()

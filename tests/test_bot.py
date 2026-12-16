@@ -5,8 +5,10 @@ import time
 
 import pytest
 
-from beacon import compat
+from beacon import bot as bot_module, compat
 from beacon.bot import BeaconBot, bitrate_limit_warning
+from beacon.exit_codes import EXIT_FAILURE, EXIT_OK
+from beacon.targets import ChannelNotFound, resolve_channel
 from beacon.config import parse_config
 from beacon.tone import make_beep
 
@@ -58,7 +60,7 @@ def test_channel_by_path():
 def test_bitrate_limited_by_server(caplog):
     bot, fake = make_bot(server_max_bandwidth=40000)
     assert bot.run(once=True) == 0
-    assert fake.sound_output.encoder.bitrate == 40000 - compat.opus_overhead_bps(0.02)
+    assert fake.sound_output.encoder.bitrate == 40000 - compat.opus_overhead_bps(20)
     assert "limited by the server" in caplog.text
 
 
@@ -174,8 +176,115 @@ def test_constants_match_pymumble():
     except Exception:  # not installed, or libopus missing
         pytest.skip("pymumble (with libopus) not available")
     assert compat.CONN_STATE_NOT_CONNECTED == c.PYMUMBLE_CONN_STATE_NOT_CONNECTED
-    assert compat.CONN_STATE_AUTHENTICATING == c.PYMUMBLE_CONN_STATE_AUTHENTICATING
     assert compat.CONN_STATE_CONNECTED == c.PYMUMBLE_CONN_STATE_CONNECTED
-    assert compat.CONN_STATE_FAILED == c.PYMUMBLE_CONN_STATE_FAILED
     assert compat.CLBK_CONNECTED == c.PYMUMBLE_CLBK_CONNECTED
     assert compat.CLBK_DISCONNECTED == c.PYMUMBLE_CLBK_DISCONNECTED
+
+
+@pytest.mark.parametrize("packet_ms, overhead", [(10, 39200), (20, 19600), (40, 9800), (60, 6533)])
+def test_overhead_matches_pymumble_formula(packet_ms, overhead):
+    # pymumble: int(49 bytes * 8 / packet length in seconds)
+    assert compat.opus_overhead_bps(packet_ms) == overhead
+
+
+def test_max_opus_bitrate_never_negative():
+    assert compat.max_opus_bitrate(56000, 20) == 36400
+    assert compat.max_opus_bitrate(10000, 20) == 0
+
+
+# ---------------------------------------------------------------- fixed flaws
+
+def warnings_matching(caplog, text):
+    return [r.getMessage() for r in caplog.records if text in r.getMessage()]
+
+
+def test_not_connected_warning_counts_from_disconnection(caplog, monkeypatch):
+    # F1: the timer must start when the connection is lost, not at the last connection
+    monkeypatch.setattr(bot_module, "NOT_CONNECTED_WARN_EVERY", 0.3)
+    bot, fake = make_bot()
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: len(fake.sound_output.sent) >= 1)
+        time.sleep(2.0)                      # connected for a while
+        fake.lose_connection()
+        assert wait_for(lambda: warnings_matching(caplog, "still not connected"))
+        seconds = float(warnings_matching(caplog, "still not connected")[0]
+                        .rsplit("after ", 1)[1].split(" s")[0])
+        # The log rounds to whole seconds. Counted from the disconnection it is
+        # about 0.5 s ("0" or "1"); the old bug counted from the connection (>= 2 s).
+        assert seconds <= 1
+    finally:
+        bot.stop()
+        t.join(5)
+
+
+def test_once_gives_up_when_server_never_answers(monkeypatch, caplog):
+    # F2: --once must not wait forever
+    monkeypatch.setattr(bot_module, "CONNECT_TIMEOUT", 0.5)
+    bot, fake = make_bot(connect_on_start=False)
+    start = time.monotonic()
+    assert bot.run(once=True) == EXIT_FAILURE
+    assert time.monotonic() - start < 3
+    assert warnings_matching(caplog, "could not connect")
+
+
+def test_missing_channel_logs_beep_skipped_only_for_a_beep(caplog):
+    # F4: joining fails right after connecting -> no "beep skipped" for that
+    raw = copy.deepcopy(RAW)
+    raw["beacon"]["channels"] = ["Nope"]
+    bot, _ = make_bot(raw)
+    assert bot.run(once=True) == EXIT_FAILURE
+    assert len(warnings_matching(caplog, "not found on the server")) == 2  # connect + beep
+    assert len(warnings_matching(caplog, "beep skipped")) == 1             # the beep only
+
+
+def test_resolve_root_without_root_channel():
+    # F5: a missing root channel is reported, not a crash
+    fake = FakeMumble()
+    del fake.channels[0]
+    with pytest.raises(ChannelNotFound):
+        resolve_channel(fake, "/")
+
+
+@pytest.mark.parametrize("spec", ["", "/"])
+def test_root_channel_target(spec):
+    raw = copy.deepcopy(RAW)
+    raw["beacon"]["channels"] = [spec]
+    bot, fake = make_bot(raw)
+    fake.users.myself["channel_id"] = 7   # start somewhere else
+    assert bot.run(once=True) == EXIT_OK
+    assert fake.users.myself["channel_id"] == 0
+    assert fake.sound_output.sent == [bot.beep]
+
+
+def test_normal_exit_logs_no_disconnect_warning(caplog):
+    # found in the real-server test: closing our own connection is not a server disconnect
+    bot, fake = make_bot()
+    assert bot.run(once=True) == EXIT_OK
+    assert fake.stopped
+    assert not warnings_matching(caplog, "disconnected from the server")
+
+
+def test_server_disconnect_is_still_logged(caplog):
+    bot, fake = make_bot()
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: len(fake.sound_output.sent) >= 1)
+        fake.lose_connection()
+        assert wait_for(lambda: warnings_matching(caplog, "disconnected from the server"))
+    finally:
+        bot.stop()
+        t.join(5)
+
+
+def test_no_beep_skipped_warning_when_stopping_during_join(caplog):
+    bot, fake = make_bot()
+    fake.allow_move = False
+    bot.target.move_timeout = 5
+    t, result = run_in_thread(bot, once=True)
+    time.sleep(0.3)        # bot is now waiting for the move
+    bot.stop()
+    t.join(5)
+    assert not t.is_alive()
+    assert not warnings_matching(caplog, "beep skipped")
+    assert not warnings_matching(caplog, "could not join")

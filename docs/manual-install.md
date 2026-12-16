@@ -95,8 +95,8 @@ sudo -u SERVICE_USER APP_DIR/.venv/bin/mumble-beacon --check-config --config APP
 sudo -u SERVICE_USER APP_DIR/.venv/bin/mumble-beacon --once --config APP_DIR/config.toml
 ```
 
-`--once` connects, sends one beep and exits. Listen in the channel with a Mumble
-client. The log should show:
+`--once` connects, sends one beep and exits (it gives up with exit code 1 if it cannot
+connect within 30 s). Listen in the channel with a Mumble client. The log should show:
 
 ```
 INFO beacon.bot: connecting to <host>:<port> as '<username>'
@@ -304,10 +304,13 @@ dry run from [step 6](#check-the-labels-later).
 | Symptom | Cause | Fix |
 |---|---|---|
 | `cannot load pymumble: Could not find Opus library` (exit code 3) | libopus not installed | Step 1 |
-| `config error: ...` (exit code 2) | Invalid or unreadable `config.toml` | Fix the value named in the message; check file permissions (step 3) |
+| `config error: ...` (exit code 2) | Invalid `config.toml` | Fix the value named in the message |
+| `config error: cannot read ...: Permission denied` | The service user cannot read `config.toml` | File permissions (step 3) |
+| `config error: [server] cannot load the client certificate` | Certificate or key unreadable, not PEM, encrypted, or not matching | Check `certfile`/`keyfile` and their permissions |
 | `Failed at step EXEC spawning ... Permission denied` | SELinux label, or no group access to a folder | Step 6; `namei -l` (step 3) |
 | Service fails at start; `/home` path | `ProtectHome=yes` | Step 5 |
 | `bitrate ... is limited by the server` | Server `bandwidth` too low for the bitrate | Follow the fixes in the message (step 4) |
 | `could not join channel ... (check the Enter permission)` | No Enter permission, or wrong channel name | Mumble ACL; use the full path `Parent/Child` |
-| `channel '...' not found on the server` | Wrong name or path in `[beacon] channels` | Names are case-sensitive |
+| `channel '...' not found on the server`, then `beep skipped` | Wrong name or path in `[beacon] channels` | Names are case-sensitive; `"/"` is the root channel. The bot joins as soon as the channel exists |
+| `could not connect to ... within 30 s` (`--once`, exit code 1) | Server not reachable: wrong host or port, firewall | Check `[server] host` and `port` |
 | `login rejected` / connection thread stopped (exit code 1) | Wrong password or server rejects the user name | Check `[server]`; systemd retries every 10 s |

@@ -27,7 +27,8 @@ class FakeSoundOutput:
 
     def set_bandwidth(self, bandwidth):
         self.bandwidth = bandwidth
-        self.encoder.bitrate = bandwidth - compat.opus_overhead_bps(self.audio_per_packet)
+        packet_ms = round(self.audio_per_packet * 1000)
+        self.encoder.bitrate = bandwidth - compat.opus_overhead_bps(packet_ms)
 
     def get_buffer_size(self):
         return 0.0  # audio is "sent" at once
@@ -80,7 +81,8 @@ class FakeUsers(dict):
 
 
 class FakeMumble:
-    def __init__(self, server_max_bandwidth=558000):
+    def __init__(self, server_max_bandwidth=558000, connect_on_start=True):
+        self.connect_on_start = connect_on_start  # False: server never answers
         self.callbacks = FakeCallbacks()
         self.max_bw = server_max_bandwidth
         self.allow_move = True
@@ -120,13 +122,17 @@ class FakeMumble:
         self.sound_output.set_bandwidth(bandwidth)
 
     def start(self):
-        self.connect()
+        if self.connect_on_start:
+            self.connect()
 
     def is_alive(self):
         return self.alive
 
     def stop(self):
+        # like pymumble: closing the socket ends the loop and fires DISCONNECTED
         self.stopped = True
+        if self.connected == compat.CONN_STATE_CONNECTED:
+            self.disconnect()
 
     # --- test helpers
     def connect(self):
@@ -141,6 +147,11 @@ class FakeMumble:
         self.disconnect()
         self._new_connection_state()
         self.connect()
+
+    def lose_connection(self):
+        """Disconnect without reconnecting (like a server that is down)."""
+        self.disconnect()
+        self._new_connection_state()
 
 
 def run_in_thread(bot, **kwargs):
