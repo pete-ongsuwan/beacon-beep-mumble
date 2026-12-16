@@ -26,7 +26,7 @@ bash -n install.sh                                                        # synt
 
 There is no linter or formatter configured.
 
-**libopus is not installed on Windows**, so the bot itself cannot connect from here (it exits with code 3). `test_constants_match_pymumble` is skipped for the same reason. Real end-to-end tests run on Linux (planned: AlmaLinux 9 in WSL). On AlmaLinux 9 the default `python3` is 3.9: it works (uses `tomli`), but `sudo PYTHON=python3.11 ./install.sh` is preferred.
+**libopus is not installed on Windows**, so the bot itself cannot connect from here (it exits with code 3). `test_constants_match_pymumble` is skipped for the same reason. Real tests run on Linux. The bot is confirmed working on a production Rocky Linux server (Python 3.11 venv, manual install without `install.sh`, SELinux enforcing; see the SELinux section of README.md). On RHEL-family systems the default `python3` may be 3.9: it works (uses `tomli`), but a 3.11+ venv is preferred.
 
 ## Architecture
 

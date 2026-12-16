@@ -22,7 +22,7 @@ start_delay = 5              # seconds after joining the channel before the firs
 
 [tone]
 frequency = 1000             # Hz
-duration = 0.3               # seconds for one beep
+duration = 0.2               # seconds for one beep
 volume = 0.4                 # 0.0 - 1.0 (1.0 = full scale)
 fade_ms = 10                 # fade in/out per beep, avoids clicks
 repeat = 1                   # number of beeps per beacon (2 = double beep)
@@ -31,7 +31,7 @@ gap = 0.15                   # seconds of silence between repeated beeps
 [audio]
 # Opus encoder bitrate in bits/s. The server's "bandwidth" setting is the upper limit
 # (it includes about 20 kbit/s of protocol overhead at 20 ms packets).
-bitrate = 40000
+bitrate = 32000
 frames_per_packet_ms = 20    # audio per packet: 10, 20, 40 or 60 ms
 codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdelay"
 

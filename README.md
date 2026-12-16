@@ -124,6 +124,32 @@ sudo -u mumblebot /opt/mumble-beacon/venv/bin/mumble-beacon --register --config 
 This needs the "Register self" permission. Alternatively, an admin can register the
 connected bot from a Mumble client (right-click the user > Register).
 
+## SELinux (RHEL / Rocky / AlmaLinux)
+
+If the service fails with `Failed at step EXEC spawning .../mumble-beacon: Permission denied`
+while the same command works from a root shell, SELinux blocks systemd from running the
+file. Check with:
+
+```bash
+ls -Z /path/to/venv/bin/mumble-beacon
+sudo ausearch -m avc -ts recent | grep mumble    # look for: denied { execute }
+```
+
+This happens when the files have a label such as `user_tmp_t` or `user_home_t`, for
+example because the repo or venv was created in `/tmp` or a home folder and then moved
+(`mv` keeps the label). Use the **real path** (not a path through a symlink) in the rules:
+
+```bash
+sudo semanage fcontext -a -t usr_t "/real/path/beacon-beep-mumble(/.*)?"
+sudo semanage fcontext -a -t bin_t "/real/path/beacon-beep-mumble/\.venv/bin(/.*)?"
+sudo restorecon -RFv /real/path/beacon-beep-mumble
+sudo systemctl restart mumble-beacon@default
+```
+
+The rule for the whole folder makes files added later (e.g. by `git pull`) get a normal
+label too. `semanage` is in the `policycoreutils-python-utils` package. `install.sh`
+installs to `/opt/mumble-beacon`, which already has correct labels.
+
 ## Command line
 
 ```
