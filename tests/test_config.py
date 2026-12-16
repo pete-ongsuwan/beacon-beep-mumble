@@ -29,14 +29,15 @@ def test_defaults():
     cfg = parse_config(copy.deepcopy(MINIMAL))
     assert cfg.server.username == "BeaconBot"
     assert cfg.beacon.interval == 60.0
+    assert cfg.beacon.start_delay == 5.0
     assert cfg.tone.frequency == [1000.0]
-    assert cfg.tone.duration == [0.3]
+    assert cfg.tone.duration == [0.22]
     assert cfg.audio.frames_per_packet_ms == 20
     assert cfg.logging.level == "INFO"
     assert cfg.roger.enabled is False
     assert cfg.roger.skip_beacon is True
     assert cfg.roger.link_channel is True
-    assert cfg.roger.voice_level_db == -45.0
+    assert cfg.roger.voice_level_db == -40.0
     tone = cfg.roger_tone                       # two-tone default
     assert (tone.frequency, tone.duration) == ([800.0, 1200.0], [0.08, 0.1])
     assert (tone.volume, tone.fade_ms, tone.repeat, tone.gap) == (0.5, 5.0, 2, 0.04)
@@ -76,6 +77,18 @@ def test_extra_values_are_ignored():
     assert cfg.tone.total_length() == pytest.approx(0.08)
 
 
+def test_only_server_section_is_required():
+    cfg = parse_config({"server": {"host": "mumble.example.com"}})
+    assert cfg.beacon.channels == ["/"]          # root channel
+    assert cfg.beacon.start_delay == 5.0
+    assert cfg.beacon_enabled() and not cfg.roger.enabled
+
+
+def test_beacon_section_without_channels_uses_root():
+    cfg = parse_config({"server": {"host": "h"}, "beacon": {"interval": 30}})
+    assert cfg.beacon.channels == ["/"]
+
+
 def test_roger_only_mode():
     raw = with_values("beacon", interval=0)
     raw["roger"] = {"enabled": True}
@@ -95,7 +108,6 @@ def test_log_level_is_case_insensitive():
 
 @pytest.mark.parametrize("raw, message", [
     ({"beacon": {"channels": ["A"]}}, "missing section [server]"),
-    ({"server": {"host": "h"}}, "missing section [beacon]"),
     ({**MINIMAL, "extra": {}}, "unknown section"),
     (with_values("server", hostname="x"), "unknown key"),
     ({"server": {}, "beacon": {"channels": ["A"]}}, "missing key(s): host"),

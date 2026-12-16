@@ -81,6 +81,7 @@ def pcm_duration(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> float:
 
 def _sine(frequency: float, duration: float, volume: float, fade_ms: float,
           sample_rate: int) -> array:
+    """One sine beep with fade in/out, as 16-bit samples."""
     n = round(duration * sample_rate)
     fade = round(fade_ms / 1000 * sample_rate)
     amplitude = volume * MAX_AMPLITUDE

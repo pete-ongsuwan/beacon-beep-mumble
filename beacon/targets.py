@@ -41,15 +41,17 @@ ROOT_CHANNEL_SPECS = ("", "/")
 
 
 class ChannelNotFound(Exception):
-    pass
+    """The configured channel does not exist on the server (yet)."""
 
 
 def resolve_channel(mumble: MumbleClient, spec: str) -> dict:
-    """Find a channel by config spec.
+    """Find a channel by config spec and return pymumble's channel object.
 
     - ""  or "/"            -> root channel
     - "Beacon"              -> first channel with this name, anywhere in the tree
     - "Ops/Radio/Beacon"    -> exact path from the root channel
+
+    Raises ChannelNotFound if there is no such channel.
     """
     spec = spec.strip()
     try:
@@ -74,6 +76,8 @@ def current_channel_id(mumble: MumbleClient) -> int | None:
 
 
 class Target(ABC):
+    """Where the bot's audio goes; see the module docstring for the contract."""
+
     def reset(self, mumble: MumbleClient) -> None:
         """Called after each (re)connection, before the first prepare()."""
 
@@ -94,7 +98,12 @@ class Target(ABC):
 
 
 class ChannelTarget(Target):
-    """Join one channel and speak in it normally."""
+    """Join one channel and speak in it normally.
+
+    channel: the config spec (see resolve_channel()).
+    move_timeout: seconds to wait for the server to confirm a channel move.
+    stop_event: ends that wait at once when set (the bot passes its own).
+    """
 
     def __init__(self, channel: str, move_timeout: float = 5.0,
                  stop_event: threading.Event | None = None):
@@ -143,6 +152,10 @@ class ChannelTarget(Target):
 
 
 def create_target(channels: list[str], stop_event: threading.Event | None = None) -> Target:
+    """The Target for the configured `[beacon] channels`.
+
+    Raises NotImplementedError for more than one channel (config.py rejects that first).
+    """
     if len(channels) == 1:
         return ChannelTarget(channels[0], stop_event=stop_event)
     # Several channels: add WhisperTarget here (see module docstring).

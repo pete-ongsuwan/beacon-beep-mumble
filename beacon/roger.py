@@ -31,12 +31,16 @@ from dataclasses import dataclass
 from operator import mul
 
 SILENCE_DB = -120.0  # level reported for digital silence or an empty packet
-FULL_SCALE = 32768
+FULL_SCALE = 32768   # 16-bit sample magnitude that is 0 dBFS
 
 
 def pcm_level_db(pcm: bytes) -> float:
-    """RMS level of 16-bit PCM (native byte order, as opuslib decodes it) in dBFS."""
-    samples = array("h", pcm[:len(pcm) - len(pcm) % 2])
+    """RMS level of 16-bit PCM (native byte order, as opuslib decodes it) in dBFS.
+
+    Returns SILENCE_DB for an empty packet or digital silence. Runs in the
+    pymumble thread for every received packet.
+    """
+    samples = array("h", pcm[:len(pcm) - len(pcm) % 2])  # array() rejects an odd byte
     if not samples:
         return SILENCE_DB
     mean_square = sum(map(mul, samples, samples)) / len(samples)
@@ -47,12 +51,22 @@ def pcm_level_db(pcm: bytes) -> float:
 
 @dataclass(frozen=True)
 class Transmission:
-    length: float               # seconds, from the start of the first packet to the last packet
+    """A finished busy period that earned a roger beep."""
+
+    length: float              # seconds, from the start of the first packet to the last packet
     sound: float                # seconds of audio at or above the voice level
     talkers: tuple[str, ...]    # user names, sorted
 
 
 class RogerMonitor:
+    """Track busy periods of the channel from received voice packets.
+
+    hang_time: seconds without any packet that end a busy period.
+    min_transmission: seconds of sound a period needs to be reported by poll().
+    voice_level_db: packets below this level (dBFS) count as silence.
+    Thread-safe: on_audio() runs in the pymumble thread, the rest in the main thread.
+    """
+
     def __init__(self, hang_time: float, min_transmission: float, voice_level_db: float):
         self.hang_time = hang_time
         self.min_transmission = min_transmission
@@ -86,6 +100,7 @@ class RogerMonitor:
             return result
 
     def is_busy(self, now: float) -> bool:
+        """True while a busy period is running (a packet arrived less than hang_time ago)."""
         with self._lock:
             return self._start is not None and now - self._last < self.hang_time
 
@@ -98,8 +113,14 @@ class RogerMonitor:
             self._finished = None
 
     def _finish_if_quiet(self, now: float) -> None:
+        """End the busy period after hang_time of quiet; keep it for poll() if long enough.
+
+        Caller holds the lock.
+        """
         if self._start is None or now - self._last < self.hang_time:
             return
+        # `> 0` as well: with min_transmission = 0, a period of only silent packets
+        # (a short push-to-talk click) must still not get a roger beep.
         if self._sound > 0 and self._sound >= self.min_transmission:
             self._finished = Transmission(self._last - self._start, self._sound,
                                           tuple(sorted(self._talkers)))

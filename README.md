@@ -25,7 +25,7 @@ the server allows. The log line `connected; Opus bitrate ...` shows the bitrate 
 ## Requirements
 
 - Linux with systemd
-- Python 3.9 or newer (3.11+ needs no extra packages for TOML)
+- Python 3.11 or newer
 - libopus (`libopus0` on Debian/Ubuntu, `opus` on RHEL/AlmaLinux/Fedora)
 - On the Mumble server, the bot needs these permissions in the target channel:
   **Enter** and **Speak**
@@ -34,7 +34,9 @@ the server allows. The log line `connected; Opus bitrate ...` shows the bitrate 
 
 ```bash
 sudo ./install.sh
-# or choose the interpreter, e.g. on AlmaLinux 9 (default python3 is 3.9):
+# where the default python3 is older than 3.11, install 3.11 and choose it,
+# e.g. on AlmaLinux/Rocky 9 (default python3 is 3.9):
+sudo dnf install python3.11
 sudo PYTHON=python3.11 ./install.sh
 ```
 
@@ -69,6 +71,10 @@ Without `install.sh`, you can keep the config in the repo folder: copy
 `mumble-beacon --config config.toml`. Make it readable only by the service user,
 because it can contain a password.
 
+Only `[server] host` is required. Every other key, and every section except
+`[server]`, can be left out; the default below is then used. A config with only
+`host` beeps in the root channel every 60 s.
+
 | Section | Key | Default | Meaning |
 |---|---|---|---|
 | `server` | `host` | (required) | Server name or IP address |
@@ -78,18 +84,18 @@ because it can contain a password.
 | | `certfile`, `keyfile` | `""` | Client certificate and key (PEM), for a registered user |
 | | `tokens` | `[]` | Access tokens |
 | | `reconnect_delay` | `10` | Seconds between reconnect attempts |
-| `beacon` | `channels` | (required) | List with one channel: `"/"` (root), a name (`"Beacon"`) or a path (`"Ops/Radio/Beacon"`) |
+| `beacon` | `channels` | `["/"]` | List with one channel: `"/"` (root), a name (`"Beacon"`) or a path (`"Ops/Radio/Beacon"`) |
 | | `interval` | `60` | Seconds from one beep to the next; `0` = no periodic beacon (needs `[roger] enabled`) |
-| | `start_delay` | `2` | Seconds after joining before the first beep |
+| | `start_delay` | `5` | Seconds after joining before the first beep |
 | `tone` | `frequency` | `1000` | Hz: a number, or a list with one value per beep (see below) |
-| | `duration` | `0.3` | Seconds per beep: a number, or a list with one value per beep |
+| | `duration` | `0.22` | Seconds per beep: a number, or a list with one value per beep |
 | | `volume` | `0.4` | 0.0 - 1.0 |
 | | `fade_ms` | `10` | Fade in/out, avoids clicks |
 | | `repeat`, `gap` | `1`, `0.15` | Beeps per beacon and silence between them |
 | `roger` | `enabled` | `false` | Listen to the channel and send a roger beep after each transmission |
 | | `hang_time` | `0.3` | Seconds without voice packets that end a transmission (0.1 - 5) |
 | | `min_transmission` | `0.5` | Seconds of sound a transmission needs for a roger beep (0 - 60) |
-| | `voice_level_db` | `-45` | Packets quieter than this (dBFS) count as silence (-90 - 0) |
+| | `voice_level_db` | `-40` | Packets quieter than this (dBFS) count as silence (-90 - 0) |
 | | `ignore_users` | `[]` | User names to ignore, not case-sensitive (e.g. other bots) |
 | | `skip_beacon` | `true` | Skip a beacon that is due while someone is talking; `false` = play it anyway |
 | | `link_channel` | `true` | Also react to users in linked channels; `false` = only the bot's own channel |

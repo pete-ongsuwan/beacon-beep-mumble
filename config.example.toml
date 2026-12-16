@@ -39,7 +39,7 @@ gap = 0.15                   # seconds of silence between repeated beeps
 enabled = false
 hang_time = 0.3              # seconds without voice packets that end a transmission
 min_transmission = 0.5       # seconds of sound needed for a roger beep (filters clicks and other bots' beeps)
-voice_level_db = -45         # packets quieter than this (dBFS) count as silence; speech is about -20 to -40
+voice_level_db = -40         # packets quieter than this (dBFS) count as silence; speech is about -20 to -40
 ignore_users = []            # user names to ignore (not case-sensitive), e.g. ["MusicBot"]
 skip_beacon = true           # true: skip a beacon that is due while someone is talking
                              # false: play it anyway

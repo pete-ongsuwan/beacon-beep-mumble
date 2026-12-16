@@ -153,7 +153,8 @@ def test_exit_when_connection_thread_dies():
 
 def test_beep_matches_tone_config():
     bot, _ = make_bot()
-    assert bot.beep == make_beep()  # RAW uses default tone values
+    # RAW uses the [tone] defaults; only duration differs from make_beep()'s own
+    assert bot.beep == make_beep(duration=0.22)
 
 
 # ---------------------------------------------------------------- compat
@@ -471,4 +472,4 @@ def test_describe_tone():
     from beacon.bot import describe_tone
     from beacon.config import RogerToneConfig, ToneConfig
     assert describe_tone(RogerToneConfig()) == "800/1200 Hz, 80/100 ms"
-    assert describe_tone(ToneConfig(repeat=2)) == "1000/1000 Hz, 300/300 ms"
+    assert describe_tone(ToneConfig(repeat=2)) == "1000/1000 Hz, 220/220 ms"

@@ -7,15 +7,10 @@ Flow: TOML -> one dataclass per section (_build, with type checks)
 from __future__ import annotations
 
 import ssl
-import sys
+import tomllib
 from dataclasses import MISSING, asdict, dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # Python 3.9 / 3.10
-    import tomli as tomllib
+from typing import Any, Callable, TypeVar
 
 from .tone import per_beep
 
@@ -48,9 +43,9 @@ class ServerConfig:
 
 @dataclass
 class BeaconConfig:
-    channels: list[str]
+    channels: list[str] = field(default_factory=lambda: ["/"])  # root channel
     interval: float = 60.0
-    start_delay: float = 2.0
+    start_delay: float = 5.0
 
 
 @dataclass
@@ -58,8 +53,10 @@ class ToneConfig:
     # Field names must match the parameters of tone.make_beep().
     # frequency/duration: one value per beep; a single value is used for every
     # beep (see tone.per_beep()). A number in the TOML file becomes a 1-item list.
+    # The defaults may differ from make_beep()'s own (its duration stays 0.3 s,
+    # because tests fingerprint its output).
     frequency: list[float] = field(default_factory=lambda: [1000.0])
-    duration: list[float] = field(default_factory=lambda: [0.3])
+    duration: list[float] = field(default_factory=lambda: [0.22])
     volume: float = 0.4
     fade_ms: float = 10.0
     repeat: int = 1
@@ -81,9 +78,9 @@ class ToneConfig:
 @dataclass
 class RogerConfig:
     enabled: bool = False
-    hang_time: float = 0.3          # seconds of silence that end a transmission
+    hang_time: float = 0.3         # seconds of silence that end a transmission
     min_transmission: float = 0.5   # seconds of sound needed for a roger beep
-    voice_level_db: float = -45.0   # quieter packets count as silence (dBFS)
+    voice_level_db: float = -40.0   # quieter packets count as silence (dBFS)
     ignore_users: list[str] = field(default_factory=list)
     skip_beacon: bool = True        # skip a beacon that is due while the channel is busy
     link_channel: bool = True       # also react to users in linked channels
@@ -115,8 +112,10 @@ class LoggingConfig:
 
 @dataclass
 class Config:
+    """The whole config file: one attribute per TOML section."""
+
     server: ServerConfig
-    beacon: BeaconConfig
+    beacon: BeaconConfig = field(default_factory=BeaconConfig)
     tone: ToneConfig = field(default_factory=ToneConfig)
     roger: RogerConfig = field(default_factory=RogerConfig)
     roger_tone: RogerToneConfig = field(default_factory=RogerToneConfig)
@@ -128,6 +127,10 @@ class Config:
         return self.beacon.interval > 0
 
     def to_dict(self, hide_secrets: bool = True) -> dict[str, Any]:
+        """Plain dict of all sections (for --check-config).
+
+        With hide_secrets, a set password and every token are replaced by "***".
+        """
         data = asdict(self)
         if hide_secrets:
             if data["server"]["password"]:
@@ -147,16 +150,32 @@ _SECTIONS: dict[str, type] = {
     "audio": AudioConfig,
     "logging": LoggingConfig,
 }
-_REQUIRED_SECTIONS = ("server", "beacon")  # the others may be left out: all keys have defaults
+_REQUIRED_SECTIONS = ("server",)  # the others may be left out: all their keys have defaults
 
-# Python types accepted for each annotation string ("float" also accepts TOML integers).
+
+def _is_number(value: Any) -> bool:
+    # bool is a subclass of int: no true/false for numbers
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_list_of(item_check: Callable[[Any], bool]) -> Callable[[Any], bool]:
+    return lambda value: isinstance(value, list) and all(item_check(v) for v in value)
+
+
+def _is_str(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+# Check for each annotation string; a new field type needs an entry here.
 # Annotations are strings because of `from __future__ import annotations`.
-# The list types are checked separately in _is_valid_type().
-_TYPES: dict[str, type | tuple[type, ...]] = {
-    "str": str,
-    "int": int,
-    "float": (int, float),
-    "bool": bool,
+# "float" also accepts TOML integers (converted in _check_types()).
+_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "str": _is_str,
+    "int": lambda value: _is_number(value) and isinstance(value, int),
+    "float": _is_number,
+    "bool": lambda value: isinstance(value, bool),
+    "list[str]": _is_list_of(_is_str),
+    "list[float]": _is_list_of(_is_number),
 }
 # Wording of type errors where the annotation alone is not clear for a config file
 _TYPE_NAMES = {"list[float]": "a number or a list of numbers"}
@@ -165,6 +184,12 @@ _TYPE_NAMES = {"list[float]": "a number or a list of numbers"}
 # --------------------------------------------------------------------------- loading
 
 def load_config(path: str | Path) -> Config:
+    """Read, parse and validate the TOML config file at `path`.
+
+    Raises ConfigError if the file is missing, unreadable, not valid TOML, or
+    has an unknown/missing key or a bad value. A client certificate named in
+    [server] is loaded once as part of the check.
+    """
     path = Path(path)
     try:
         with path.open("rb") as f:
@@ -179,7 +204,10 @@ def load_config(path: str | Path) -> Config:
 
 
 def parse_config(raw: dict[str, Any]) -> Config:
-    """Build a Config from a dict (as read from TOML), normalize and validate it."""
+    """Build a Config from a dict (as read from TOML), normalize and validate it.
+
+    Raises ConfigError on the first problem found.
+    """
     _check_sections(raw)
     cfg = Config(**{name: _build(cls, raw.get(name, {}), name)
                     for name, cls in _SECTIONS.items()})
@@ -217,32 +245,18 @@ def _build(cls: type[_Section], values: Any, section: str) -> _Section:
 
 
 def _check_types(obj: Any, section: str) -> None:
+    """Check each field against its annotation and convert numbers to float in place."""
     for name, f in obj.__dataclass_fields__.items():
         value = getattr(obj, name)
         if f.type == "list[float]" and _is_number(value):
             value = [value]  # `frequency = 1000` -> [1000]
-        if not _is_valid_type(value, f.type):
+        if not _TYPE_CHECKS[f.type](value):
             expected = _TYPE_NAMES.get(f.type, f"of type {f.type}")
             raise ConfigError(f"[{section}] {name} must be {expected}, got {value!r}")
         if f.type == "float":
             setattr(obj, name, float(value))  # TOML `30` -> 30.0
         elif f.type == "list[float]":
             setattr(obj, name, [float(v) for v in value])
-
-
-def _is_number(value: Any) -> bool:
-    # bool is a subclass of int: no true/false for numbers
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _is_valid_type(value: Any, type_name: str) -> bool:
-    if isinstance(value, bool):
-        return type_name == "bool"
-    if type_name == "list[str]":
-        return isinstance(value, list) and all(isinstance(v, str) for v in value)
-    if type_name == "list[float]":
-        return isinstance(value, list) and all(_is_number(v) for v in value)
-    return isinstance(value, _TYPES[type_name])
 
 
 def _normalize(cfg: Config) -> None:

@@ -21,6 +21,11 @@ log = logging.getLogger("beacon")
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse the command line, load the config and run the selected mode.
+
+    Returns the process exit code (see exit_codes.py). argparse exits by itself
+    (code 2) on bad arguments and for --help/--version.
+    """
     args = _build_parser().parse_args(argv)
 
     try:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or update mumble-beacon as a systemd service.
 # Usage: sudo ./install.sh            (run from the project folder)
-#        sudo PYTHON=python3.12 ./install.sh   (choose the Python interpreter)
+#        sudo PYTHON=python3.12 ./install.sh   (choose the Python interpreter, 3.11+)
 set -euo pipefail
 
 APP_DIR=/opt/mumble-beacon
@@ -23,11 +23,13 @@ if command -v apt-get >/dev/null; then
 elif command -v dnf >/dev/null; then
     dnf install -y -q python3 opus
 else
-    echo "Unknown package manager: install Python 3.9+ (with venv) and libopus yourself." >&2
+    echo "Unknown package manager: install Python 3.11+ (with venv) and libopus yourself." >&2
 fi
 
-if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
-    echo "$PYTHON is older than 3.9. Set PYTHON=python3.x to a newer interpreter." >&2
+if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "$PYTHON is older than 3.11 (or not installed). Install Python 3.11+" \
+         "(dnf install python3.11, or apt install python3.11 python3.11-venv)" \
+         "and run: sudo PYTHON=python3.11 $0" >&2
     exit 1
 fi
 
@@ -43,6 +45,13 @@ rm -rf "$APP_DIR/src"
 mkdir -p "$APP_DIR/src"
 cp -r "$SRC_DIR/beacon" "$SRC_DIR/pyproject.toml" "$SRC_DIR/README.md" \
       "$SRC_DIR/LICENSE" "$SRC_DIR/requirements.txt" "$APP_DIR/src/"
+# Earlier versions allowed Python 3.9/3.10; pip refuses to install this one into
+# such a venv, so make it again with $PYTHON.
+if [[ -x "$APP_DIR/venv/bin/python" ]] &&
+   ! "$APP_DIR/venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "    existing venv uses Python older than 3.11; re-creating it with $PYTHON"
+    rm -rf "$APP_DIR/venv"
+fi
 if [[ ! -x "$APP_DIR/venv/bin/python" ]]; then
     "$PYTHON" -m venv "$APP_DIR/venv"
 fi

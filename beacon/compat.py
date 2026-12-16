@@ -39,6 +39,10 @@ _OVERHEAD_BYTES_PER_PACKET = 20 + 20 + 6 + 3
 
 def _wrap_socket(sock, keyfile=None, certfile=None, server_side=False, ssl_version=None,
                  **_ignored):
+    """Stand-in for the removed `ssl.wrap_socket()`, with its old signature.
+
+    `ssl_version` is ignored: PROTOCOL_TLS_CLIENT negotiates the best version.
+    """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -55,6 +59,11 @@ _ssl_shim = types.SimpleNamespace(
 
 
 def patch_pymumble(reconnect_delay: float) -> None:
+    """Apply fixes 1 and 2 above to the pymumble module (process-wide).
+
+    Call before creating a pymumble client. Imports pymumble, so it raises if
+    libopus is missing.
+    """
     import pymumble_py3.mumble as pm
 
     pm.ssl = _ssl_shim

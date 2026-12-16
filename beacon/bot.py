@@ -17,7 +17,7 @@ import logging
 import threading
 import time
 from dataclasses import asdict
-from typing import Callable
+from typing import Any, Callable
 
 from . import __version__, compat
 from .compat import MumbleClient
@@ -38,9 +38,22 @@ DISCONNECTED_POLL = 0.5          # main loop sleep while not connected
 REGISTER_CONFIRM_TIMEOUT = 5.0   # wait for the server to confirm a registration
 BEACON_WAIT_FOR_ROGER = 2.0      # a due beacon waits this long for a playing roger beep
 CHANNEL_CHECK_EVERY = 30.0       # roger-only mode: how often to check the bot's channel
+CALLBACK_POLL = 0.1              # connected, waiting for the CONNECTED callback to run
+READY_POLL = 0.2                 # --register: polling for login and registration
+SEND_POLL = 0.05                 # --once: polling the sound buffer
+SEND_TIMEOUT_MARGIN = 5.0        # --once: extra time to send the beep, on top of its length
+SOCKET_FLUSH_DELAY = 0.5         # --once: let the last packet leave the socket before closing
 
 
 class BeaconBot:
+    """Keep one Mumble connection and send the beacon (and roger) beep to the target.
+
+    `cfg` must be a validated Config (from config.load_config/parse_config).
+    `mumble_factory` creates the pymumble client; the default builds a real
+    `pymumble_py3.Mumble`, tests pass a fake. Creating the bot generates the beep
+    audio and the target but does not connect: run() and register() do.
+    """
+
     def __init__(self, cfg: Config,
                  mumble_factory: Callable[[Config], MumbleClient] | None = None):
         self.cfg = cfg
@@ -71,13 +84,18 @@ class BeaconBot:
     # ------------------------------------------------------------------ public
 
     def stop(self) -> None:
+        """Ask run() or register() to end. Thread-safe; safe to call from a signal handler."""
         self.stop_event.set()
 
     def run(self, once: bool = False) -> int:
-        """Run until stop() is called. Returns a process exit code.
+        """Connect and run until stop() is called; always disconnects before returning.
 
         once=True: send one beep after connecting, wait until it is sent, then return.
         The roger beep is not active with once=True.
+
+        Returns EXIT_OK after stop() or a successful --once beep, and EXIT_FAILURE
+        when the pymumble thread dies (e.g. login rejected), or with once=True when
+        no connection is made within CONNECT_TIMEOUT or the beep cannot be sent.
         """
         self._beacon_on = once or self.cfg.beacon_enabled()
         if self.cfg.roger.enabled and not once:
@@ -92,7 +110,12 @@ class BeaconBot:
             self._disconnect()
 
     def register(self, timeout: float = CONNECT_TIMEOUT) -> int:
-        """Register the bot's user name and certificate on the server."""
+        """Connect, register the bot's user name and certificate on the server, disconnect.
+
+        Returns EXIT_OK if the bot is registered (also if it already was), and
+        EXIT_FAILURE if it is not connected within `timeout` seconds or the server
+        does not confirm the registration (missing 'Register self' permission).
+        """
         self._connect()
         try:
             return self._register(timeout)
@@ -102,8 +125,7 @@ class BeaconBot:
     # ------------------------------------------------------------------ connection
 
     def _connect(self) -> None:
-        server = self.cfg.server
-        log.info("connecting to %s:%d as %r", server.host, server.port, server.username)
+        log.info("connecting to %s as %r", self._server_address(), self.cfg.server.username)
         m = self._factory(self.cfg)
         m.set_application_string(f"mumble-beacon {__version__}")
         m.set_codec_profile(self.cfg.audio.codec_profile)
@@ -139,7 +161,9 @@ class BeaconBot:
             log.warning("disconnected from the server; reconnecting every %.0f s",
                         self.cfg.server.reconnect_delay)
 
-    def _on_sound_received(self, user: dict, chunk: object) -> None:  # pymumble thread
+    # `chunk` is a pymumble SoundChunk (.pcm, .duration, .target); Any because
+    # pymumble cannot be imported for type hints (see compat.MumbleClient).
+    def _on_sound_received(self, user: dict, chunk: Any) -> None:  # pymumble thread
         """Called for every received voice packet while listening."""
         try:
             if self._counts_for_roger(user, chunk):
@@ -150,7 +174,8 @@ class BeaconBot:
                 self._sound_error_logged = True
                 log.exception("error while handling received audio (logged only once)")
 
-    def _counts_for_roger(self, user: dict, chunk: object) -> bool:
+    def _counts_for_roger(self, user: dict, chunk: Any) -> bool:
+        """True if this packet is normal speech that the roger beep should answer."""
         if chunk.target != compat.AUDIO_TARGET_NORMAL:
             return False  # whisper or shout, not speech in the channel
         if user.get("name", "").casefold() in self._ignored_users:
@@ -159,6 +184,9 @@ class BeaconBot:
             # The server only sends normal speech from our channel and linked channels.
             return True
         return user.get("channel_id", ROOT_CHANNEL_ID) == current_channel_id(self.mumble)
+
+    def _server_address(self) -> str:
+        return f"{self.cfg.server.host}:{self.cfg.server.port}"
 
     def _is_connected(self) -> bool:
         # `connected` is created by the pymumble thread, so it may not exist yet
@@ -171,7 +199,7 @@ class BeaconBot:
 
     def _wait_ready(self, timeout: float) -> bool:
         wait_until(lambda: self._is_ready() or not self.mumble.is_alive(),
-                   timeout, self.stop_event, interval=0.2)
+                   timeout, self.stop_event, interval=READY_POLL)
         return self._is_ready()
 
     def _log_start(self) -> None:
@@ -252,7 +280,7 @@ class BeaconBot:
                 continue
 
             if not self._handle_connection_change():
-                self.stop_event.wait(0.1)  # CONNECTED callback has not run yet
+                self.stop_event.wait(CALLBACK_POLL)
                 continue
 
             self._roger_if_due()
@@ -273,24 +301,25 @@ class BeaconBot:
         if self._disconnected_since is None:  # connection just lost
             self._disconnected_since = self._last_not_connected_warning = now
         if now - self._last_not_connected_warning >= NOT_CONNECTED_WARN_EVERY:
-            server = self.cfg.server
-            log.warning("still not connected to %s:%d after %.0f s",
-                        server.host, server.port, now - self._disconnected_since)
+            log.warning("still not connected to %s after %.0f s",
+                        self._server_address(), now - self._disconnected_since)
             self._last_not_connected_warning = now
         self.stop_event.wait(DISCONNECTED_POLL)
 
     def _connect_timed_out(self) -> bool:
+        """--once: True (and log it) when the bot has been unconnected for CONNECT_TIMEOUT."""
         if self._disconnected_since is None:
             return False
         if time.monotonic() - self._disconnected_since < CONNECT_TIMEOUT:
             return False
-        server = self.cfg.server
-        log.error("could not connect to %s:%d within %.0f s",
-                  server.host, server.port, CONNECT_TIMEOUT)
+        log.error("could not connect to %s within %.0f s",
+                  self._server_address(), CONNECT_TIMEOUT)
         return True
 
     def _handle_connection_change(self) -> bool:
         """Set up a new connection once. Return False while waiting for its callback."""
+        # A counter, not a flag: a reconnect between two checks is still noticed
+        # (the pymumble thread only ever increments it).
         if self._connections != self._seen_connections:
             self._seen_connections = self._connections
             self._disconnected_since = None
@@ -362,6 +391,7 @@ class BeaconBot:
                 and self.mumble.sound_output.get_buffer_size() > 0)
 
     def _skip_beacon_because_busy(self, now: float) -> bool:
+        """[roger] skip_beacon: do not beep over someone who is talking."""
         return (self.roger is not None and self.cfg.roger.skip_beacon
                 and self.roger.is_busy(now))
 
@@ -380,6 +410,7 @@ class BeaconBot:
     # ------------------------------------------------------------------ beep
 
     def _send_beep(self) -> bool:
+        """Queue the beacon beep in the target. Return False (and log why) if skipped."""
         out = self.mumble.sound_output
         if out.get_buffer_size() > 0:
             log.warning("previous beep is still being sent; beep skipped")
@@ -395,13 +426,17 @@ class BeaconBot:
         return True
 
     def _wait_until_sent(self) -> None:
+        """--once: wait until pymumble has sent the whole beep, so exiting does not cut it."""
         wait_until(lambda: self.mumble.sound_output.get_buffer_size() == 0,
-                   pcm_duration(self.beep) + 5, self.stop_event, interval=0.05)
-        self.stop_event.wait(0.5)  # let the last packet leave the socket
+                   pcm_duration(self.beep) + SEND_TIMEOUT_MARGIN, self.stop_event,
+                   interval=SEND_POLL)
+        # An empty buffer means the last packet was handed to the socket, not sent.
+        self.stop_event.wait(SOCKET_FLUSH_DELAY)
 
     # ------------------------------------------------------------------ registration
 
     def _register(self, timeout: float) -> int:
+        """The body of register(), run while connected. Returns an exit code."""
         if not self._wait_ready(timeout):
             log.error("not connected after %.0f s", timeout)
             return EXIT_FAILURE
@@ -413,7 +448,7 @@ class BeaconBot:
 
         self.mumble.users.myself.register()
         if wait_until(lambda: self._registered_user_id() is not None,
-                      REGISTER_CONFIRM_TIMEOUT, self.stop_event, interval=0.2):
+                      REGISTER_CONFIRM_TIMEOUT, self.stop_event, interval=READY_POLL):
             log.info("registered (user id %s)", self._registered_user_id())
             return EXIT_OK
         log.error("registration not confirmed by the server "
@@ -476,8 +511,9 @@ def _smallest_packet_allowing(bitrate: int, server_max_bandwidth: int,
 
 
 def _create_pymumble(cfg: Config) -> MumbleClient:
+    """Default mumble_factory: a patched, not yet started pymumble client for `cfg`."""
     compat.patch_pymumble(cfg.server.reconnect_delay)
-    import pymumble_py3 as pymumble
+    import pymumble_py3 as pymumble  # lazy: importing it needs libopus (see compat.py)
 
     server = cfg.server
     m = pymumble.Mumble(

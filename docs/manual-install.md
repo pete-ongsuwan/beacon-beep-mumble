@@ -18,7 +18,8 @@ Placeholders used below (replace them with your own values):
 ## 1. Requirements
 
 - Linux with systemd
-- Python 3.9 or newer (3.11+ recommended)
+- Python 3.11 or newer (on RHEL / Rocky / AlmaLinux 9 the default `python3` is 3.9:
+  `sudo dnf install python3.11`)
 - git
 - The Opus library (pip cannot install it):
 
