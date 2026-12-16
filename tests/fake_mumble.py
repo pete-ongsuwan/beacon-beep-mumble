@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import threading
+import time
+from array import array
 
 from beacon import compat
 
@@ -18,6 +20,7 @@ class FakeSoundOutput:
         self.encoder = FakeEncoder()
         self.audio_per_packet = 0.02
         self.bandwidth = 0
+        self.buffer = 0.0  # seconds of audio "waiting"; tests set it to simulate a busy output
         self.sent: list[bytes] = []
         self.calls: list[str] = []
 
@@ -31,7 +34,7 @@ class FakeSoundOutput:
         self.encoder.bitrate = bandwidth - compat.opus_overhead_bps(packet_ms)
 
     def get_buffer_size(self):
-        return 0.0  # audio is "sent" at once
+        return self.buffer  # 0 by default: audio is "sent" at once
 
     def add_sound(self, pcm):
         self.sent.append(pcm)
@@ -78,6 +81,21 @@ class FakeUsers(dict):
     def __init__(self):
         super().__init__()
         self.myself = {"session": 1, "channel_id": 0}
+        self[1] = self.myself
+
+
+def pcm_at_level(level_db, duration):
+    """16-bit native PCM of `duration` seconds with RMS `level_db` dBFS (None = silence)."""
+    n = round(duration * 48000)
+    amplitude = 0 if level_db is None else round(32768 * 10 ** (level_db / 20))
+    return array("h", [amplitude, -amplitude] * (n // 2)).tobytes()
+
+
+class FakeSoundChunk:
+    def __init__(self, duration, target, level_db):
+        self.duration = duration  # seconds, like pymumble's SoundChunk
+        self.target = target
+        self.pcm = pcm_at_level(level_db, duration)
 
 
 class FakeMumble:
@@ -92,6 +110,7 @@ class FakeMumble:
         self.sound_outputs: list[FakeSoundOutput] = []
         self.application = self.codec_profile = None
         self.receive_sound = None
+        self.sound_callback_set_first = None  # was the sound callback set before receive on?
         self._new_connection_state()
 
     def _new_connection_state(self):
@@ -115,6 +134,8 @@ class FakeMumble:
 
     def set_receive_sound(self, v):
         self.receive_sound = v
+        if v:
+            self.sound_callback_set_first = compat.CLBK_SOUND_RECEIVED in self.callbacks
 
     def set_bandwidth(self, bandwidth):
         if self.server_max_bandwidth is not None and bandwidth > self.server_max_bandwidth:
@@ -152,6 +173,24 @@ class FakeMumble:
         """Disconnect without reconnecting (like a server that is down)."""
         self.disconnect()
         self._new_connection_state()
+
+    def add_user(self, session, name, channel_id):
+        self.users[session] = {"session": session, "name": name, "channel_id": channel_id}
+
+    def talk(self, session, seconds, target=compat.AUDIO_TARGET_NORMAL, packet=0.02,
+             level_db=-25):
+        """Send voice packets from a user for `seconds`, in real time (blocks).
+
+        level_db: RMS level of the audio (-25 = speech, None = digital silence).
+        Like pymumble: nothing is delivered while receive_sound is off.
+        """
+        user = self.users[session]
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.receive_sound:
+                chunk = FakeSoundChunk(packet, target, level_db)
+                self.callbacks[compat.CLBK_SOUND_RECEIVED](user, chunk)
+            time.sleep(packet)
 
 
 def run_in_thread(bot, **kwargs):

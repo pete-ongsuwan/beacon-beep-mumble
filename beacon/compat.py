@@ -24,6 +24,12 @@ CONN_STATE_NOT_CONNECTED = 0
 CONN_STATE_CONNECTED = 2
 CLBK_CONNECTED = "connected"
 CLBK_DISCONNECTED = "disconnected"
+CLBK_SOUND_RECEIVED = "sound_received"
+
+# Target of received audio (header bits of a Mumble voice packet, as sent by the
+# server): 0 = normal speech, 1 = whisper to a channel, 2 = whisper to a user,
+# 31 = server loopback. pymumble has no constant for it.
+AUDIO_TARGET_NORMAL = 0
 
 # Bytes of overhead per audio packet, as counted by pymumble SoundOutput._set_bandwidth()
 # for audio sent through the TCP connection (pymumble has no UDP audio):

@@ -15,7 +15,14 @@ To reach several channels at once, add a `WhisperTarget` that:
     setting must be sent again after reset()),
   - optionally moves the bot to a "home" channel first.
 Then return it from `create_target()` when len(channels) > 1 and raise
-`config.MAX_CHANNELS`. Nothing else has to change.
+`config.MAX_CHANNELS`.
+
+Roger beep and WhisperTarget: the bot only hears its own channel (and linked
+channels), and a whisper setting applies to ALL audio the bot sends. A
+WhisperTarget must therefore send only the beacon by whisper: remove the whisper
+(`sound_output.remove_whisper()`) for the roger beep, and switch only when the
+sound buffer is empty. For several channels with roger beeps, one bot per channel
+(one service instance each) or linked channels need no code change.
 """
 
 from __future__ import annotations
@@ -78,6 +85,10 @@ class Target(ABC):
         """
 
     @abstractmethod
+    def is_ready(self, mumble: MumbleClient) -> bool:
+        """True if audio sent now reaches the target. Changes nothing and logs nothing."""
+
+    @abstractmethod
     def describe(self) -> str:
         """Short text for log messages, e.g. "channel 'Beacon'"."""
 
@@ -97,6 +108,13 @@ class ChannelTarget(Target):
     def reset(self, mumble: MumbleClient) -> None:
         # Join at once after connecting, so that listeners see the bot in the channel.
         self.prepare(mumble)
+
+    def is_ready(self, mumble: MumbleClient) -> bool:
+        try:
+            channel = resolve_channel(mumble, self.channel)
+        except ChannelNotFound:
+            return False
+        return current_channel_id(mumble) == channel["channel_id"]
 
     def prepare(self, mumble: MumbleClient) -> bool:
         try:

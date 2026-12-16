@@ -1,4 +1,5 @@
 import copy
+import logging
 import ssl
 import socket
 import time
@@ -179,6 +180,7 @@ def test_constants_match_pymumble():
     assert compat.CONN_STATE_CONNECTED == c.PYMUMBLE_CONN_STATE_CONNECTED
     assert compat.CLBK_CONNECTED == c.PYMUMBLE_CLBK_CONNECTED
     assert compat.CLBK_DISCONNECTED == c.PYMUMBLE_CLBK_DISCONNECTED
+    assert compat.CLBK_SOUND_RECEIVED == c.PYMUMBLE_CLBK_SOUNDRECEIVED
 
 
 @pytest.mark.parametrize("packet_ms, overhead", [(10, 39200), (20, 19600), (40, 9800), (60, 6533)])
@@ -288,3 +290,185 @@ def test_no_beep_skipped_warning_when_stopping_during_join(caplog):
     assert not t.is_alive()
     assert not warnings_matching(caplog, "beep skipped")
     assert not warnings_matching(caplog, "could not join")
+
+
+# ---------------------------------------------------------------- roger beep
+
+ALICE, BOB = 10, 11
+
+
+def roger_raw(beacon=None, **roger):
+    """Roger-only config (interval 0) unless `beacon` values are given."""
+    raw = copy.deepcopy(RAW)
+    raw["beacon"].update(beacon or {"interval": 0})
+    raw["roger"] = {"enabled": True, "hang_time": 0.2, "min_transmission": 0.3, **roger}
+    return raw
+
+
+def start_roger_bot(raw, **fake_kwargs):
+    bot, fake = make_bot(raw, **fake_kwargs)
+    fake.add_user(ALICE, "Alice", 7)       # in the bot's channel ("Beacon")
+    fake.add_user(BOB, "Bob", 5)           # in another channel ("Ops")
+    t, result = run_in_thread(bot)
+    assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+    return bot, fake, t, result
+
+
+def stop_bot(bot, t):
+    bot.stop()
+    t.join(5)
+    assert not t.is_alive()
+
+
+def test_roger_disabled_does_not_listen():
+    bot, fake = make_bot()
+    assert bot.run(once=True) == EXIT_OK
+    assert fake.receive_sound is False
+    assert compat.CLBK_SOUND_RECEIVED not in fake.callbacks
+
+
+def test_once_does_not_listen_even_with_roger():
+    bot, fake = make_bot(roger_raw())
+    assert bot.run(once=True) == EXIT_OK      # interval 0: --once still sends one beacon
+    assert fake.receive_sound is False
+    assert fake.sound_output.sent == [bot.beep]
+
+
+def test_roger_beep_after_transmission():
+    bot, fake, t, result = start_roger_bot(roger_raw())
+    try:
+        assert fake.receive_sound is True
+        assert fake.sound_callback_set_first is True
+        fake.talk(ALICE, 0.5)
+        assert wait_for(lambda: fake.sound_output.sent == [bot.roger_beep], timeout=2)
+        time.sleep(0.5)
+        assert fake.sound_output.sent == [bot.roger_beep]   # once, and no beacon
+    finally:
+        stop_bot(bot, t)
+    assert result["rc"] == EXIT_OK
+
+
+@pytest.mark.parametrize("session, seconds, target, roger, why", [
+    (ALICE, 0.1, 0, {}, "too short"),
+    (ALICE, 0.5, 2, {}, "whisper"),
+    (ALICE, 0.5, 0, {"ignore_users": ["ALICE"]}, "ignored, case-insensitive"),
+    (BOB, 0.5, 0, {"link_channel": False}, "other channel"),
+])
+def test_no_roger_beep(session, seconds, target, roger, why):
+    bot, fake, t, _ = start_roger_bot(roger_raw(**roger))
+    try:
+        fake.talk(session, seconds, target=target)
+        time.sleep(0.6)
+        assert fake.sound_output.sent == [], why
+    finally:
+        stop_bot(bot, t)
+
+
+def test_no_roger_beep_for_silent_press():
+    # real-server trace: after a click the client keeps sending silent packets
+    bot, fake, t, _ = start_roger_bot(roger_raw())
+    try:
+        fake.talk(ALICE, 0.6, level_db=-65)
+        time.sleep(0.6)
+        assert fake.sound_output.sent == []
+    finally:
+        stop_bot(bot, t)
+
+
+def test_linked_channel_user_gets_roger_beep():
+    # with link_channel = true (default), speech from a linked channel counts
+    bot, fake, t, _ = start_roger_bot(roger_raw())
+    try:
+        fake.talk(BOB, 0.5)
+        assert wait_for(lambda: fake.sound_output.sent == [bot.roger_beep], timeout=2)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_no_roger_beep_when_bot_is_not_in_its_channel():
+    bot, fake, t, _ = start_roger_bot(roger_raw())
+    try:
+        fake.users.myself["channel_id"] = 0   # moved away; roger-only mode does not move back
+        fake.talk(ALICE, 0.5)
+        time.sleep(0.6)
+        assert fake.sound_output.sent == []
+    finally:
+        stop_bot(bot, t)
+
+
+def test_busy_channel_skips_beacon(caplog):
+    caplog.set_level(logging.INFO)          # the skip is logged at INFO
+    raw = roger_raw(beacon={"interval": 2, "start_delay": 0.3})
+    bot, fake, t, _ = start_roger_bot(raw)
+    try:
+        fake.talk(ALICE, 1.0)                 # busy when the first beacon is due
+        assert wait_for(lambda: bot.beep in fake.sound_output.sent, timeout=4)
+        assert fake.sound_output.sent == [bot.roger_beep, bot.beep]
+        assert warnings_matching(caplog, "channel is busy; beacon skipped")
+    finally:
+        stop_bot(bot, t)
+
+
+def test_busy_channel_plays_beacon_when_skip_is_off(caplog):
+    caplog.set_level(logging.INFO)
+    raw = roger_raw(beacon={"interval": 5, "start_delay": 0.3}, skip_beacon=False)
+    bot, fake, t, _ = start_roger_bot(raw)
+    try:
+        fake.talk(ALICE, 1.0)
+        assert wait_for(lambda: len(fake.sound_output.sent) == 2, timeout=2)
+        assert fake.sound_output.sent == [bot.beep, bot.roger_beep]
+        assert not warnings_matching(caplog, "beacon skipped")
+    finally:
+        stop_bot(bot, t)
+
+
+def test_reconnect_forgets_running_transmission():
+    bot, fake, t, _ = start_roger_bot(roger_raw())
+    try:
+        fake.talk(ALICE, 0.5)
+        fake.reconnect()                      # within the hang time
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+        time.sleep(0.6)
+        assert all(out.sent == [] for out in fake.sound_outputs)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_beacon_waits_for_playing_roger_beep(caplog, monkeypatch):
+    monkeypatch.setattr(bot_module, "BEACON_WAIT_FOR_ROGER", 0.6)
+    raw = roger_raw(beacon={"interval": 5, "start_delay": 0})
+    bot, fake = make_bot(raw)
+    fake.sound_output.buffer = 1.0            # output busy (as if a roger beep is playing)
+    t, _ = run_in_thread(bot)
+    try:
+        time.sleep(0.3)
+        assert not warnings_matching(caplog, "still being sent")   # still waiting
+        assert wait_for(lambda: warnings_matching(caplog, "still being sent"), timeout=2)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_error_in_sound_callback_is_logged_once(caplog):
+    bot, fake = make_bot(roger_raw())
+    bot.mumble = fake
+    bot._on_sound_received({"name": "Alice"}, object())   # chunk without .target
+    bot._on_sound_received({"name": "Alice"}, object())
+    assert len(warnings_matching(caplog, "error while handling received audio")) == 1
+
+
+def test_roger_only_mode_moves_back(monkeypatch):
+    monkeypatch.setattr(bot_module, "CHANNEL_CHECK_EVERY", 0.3)
+    bot, fake, t, _ = start_roger_bot(roger_raw())
+    try:
+        fake.users.myself["channel_id"] = 0   # someone moves the bot away
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7, timeout=2)
+        assert fake.sound_output.sent == []   # no beacon in roger-only mode
+    finally:
+        stop_bot(bot, t)
+
+
+def test_describe_tone():
+    from beacon.bot import describe_tone
+    from beacon.config import RogerToneConfig, ToneConfig
+    assert describe_tone(RogerToneConfig()) == "800/1200 Hz, 80/100 ms"
+    assert describe_tone(ToneConfig(repeat=2)) == "1000/1000 Hz, 300/300 ms"

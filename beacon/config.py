@@ -17,9 +17,13 @@ if sys.version_info >= (3, 11):
 else:  # Python 3.9 / 3.10
     import tomli as tomllib
 
+from .tone import per_beep
+
 # Version 1 sends to one channel only. When WhisperTarget is added
 # (see targets.py), raise this limit.
 MAX_CHANNELS = 1
+
+MAX_ROGER_LENGTH = 2.0  # seconds; a roger beep must stay short
 
 VALID_PACKET_MS = (10, 20, 40, 60)
 VALID_CODEC_PROFILES = ("audio", "voip", "restricted_lowdelay")
@@ -52,16 +56,48 @@ class BeaconConfig:
 @dataclass
 class ToneConfig:
     # Field names must match the parameters of tone.make_beep().
-    frequency: float = 1000.0
-    duration: float = 0.3
+    # frequency/duration: one value per beep; a single value is used for every
+    # beep (see tone.per_beep()). A number in the TOML file becomes a 1-item list.
+    frequency: list[float] = field(default_factory=lambda: [1000.0])
+    duration: list[float] = field(default_factory=lambda: [0.3])
     volume: float = 0.4
     fade_ms: float = 10.0
     repeat: int = 1
     gap: float = 0.15
 
+    def frequencies(self) -> list[float]:
+        """The frequency of each beep."""
+        return per_beep(self.frequency, self.repeat)
+
+    def durations(self) -> list[float]:
+        """The duration of each beep."""
+        return per_beep(self.duration, self.repeat)
+
     def total_length(self) -> float:
         """Length of the whole beep sequence in seconds."""
-        return self.repeat * self.duration + (self.repeat - 1) * self.gap
+        return sum(self.durations()) + (self.repeat - 1) * self.gap
+
+
+@dataclass
+class RogerConfig:
+    enabled: bool = False
+    hang_time: float = 0.3          # seconds of silence that end a transmission
+    min_transmission: float = 0.5   # seconds of sound needed for a roger beep
+    voice_level_db: float = -45.0   # quieter packets count as silence (dBFS)
+    ignore_users: list[str] = field(default_factory=list)
+    skip_beacon: bool = True        # skip a beacon that is due while the channel is busy
+    link_channel: bool = True       # also react to users in linked channels
+
+
+@dataclass
+class RogerToneConfig(ToneConfig):
+    # Same keys as [tone]; only the defaults differ (a short two-tone beep).
+    frequency: list[float] = field(default_factory=lambda: [800.0, 1200.0])
+    duration: list[float] = field(default_factory=lambda: [0.08, 0.1])
+    volume: float = 0.5
+    fade_ms: float = 5.0
+    repeat: int = 2
+    gap: float = 0.04
 
 
 @dataclass
@@ -82,8 +118,14 @@ class Config:
     server: ServerConfig
     beacon: BeaconConfig
     tone: ToneConfig = field(default_factory=ToneConfig)
+    roger: RogerConfig = field(default_factory=RogerConfig)
+    roger_tone: RogerToneConfig = field(default_factory=RogerToneConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+
+    def beacon_enabled(self) -> bool:
+        """False in roger-only mode ([beacon] interval = 0)."""
+        return self.beacon.interval > 0
 
     def to_dict(self, hide_secrets: bool = True) -> dict[str, Any]:
         data = asdict(self)
@@ -100,6 +142,8 @@ _SECTIONS: dict[str, type] = {
     "server": ServerConfig,
     "beacon": BeaconConfig,
     "tone": ToneConfig,
+    "roger": RogerConfig,
+    "roger_tone": RogerToneConfig,
     "audio": AudioConfig,
     "logging": LoggingConfig,
 }
@@ -107,13 +151,15 @@ _REQUIRED_SECTIONS = ("server", "beacon")  # the others may be left out: all key
 
 # Python types accepted for each annotation string ("float" also accepts TOML integers).
 # Annotations are strings because of `from __future__ import annotations`.
-# "list[str]" is checked separately in _is_valid_type().
+# The list types are checked separately in _is_valid_type().
 _TYPES: dict[str, type | tuple[type, ...]] = {
     "str": str,
     "int": int,
     "float": (int, float),
     "bool": bool,
 }
+# Wording of type errors where the annotation alone is not clear for a config file
+_TYPE_NAMES = {"list[float]": "a number or a list of numbers"}
 
 
 # --------------------------------------------------------------------------- loading
@@ -173,17 +219,29 @@ def _build(cls: type[_Section], values: Any, section: str) -> _Section:
 def _check_types(obj: Any, section: str) -> None:
     for name, f in obj.__dataclass_fields__.items():
         value = getattr(obj, name)
+        if f.type == "list[float]" and _is_number(value):
+            value = [value]  # `frequency = 1000` -> [1000]
         if not _is_valid_type(value, f.type):
-            raise ConfigError(f"[{section}] {name} must be of type {f.type}, got {value!r}")
+            expected = _TYPE_NAMES.get(f.type, f"of type {f.type}")
+            raise ConfigError(f"[{section}] {name} must be {expected}, got {value!r}")
         if f.type == "float":
             setattr(obj, name, float(value))  # TOML `30` -> 30.0
+        elif f.type == "list[float]":
+            setattr(obj, name, [float(v) for v in value])
+
+
+def _is_number(value: Any) -> bool:
+    # bool is a subclass of int: no true/false for numbers
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _is_valid_type(value: Any, type_name: str) -> bool:
-    if isinstance(value, bool):  # bool is a subclass of int: no true/false for numbers
+    if isinstance(value, bool):
         return type_name == "bool"
     if type_name == "list[str]":
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    if type_name == "list[float]":
+        return isinstance(value, list) and all(_is_number(v) for v in value)
     return isinstance(value, _TYPES[type_name])
 
 
@@ -202,6 +260,8 @@ def _validate(cfg: Config) -> None:
     _validate_server(cfg.server)
     _validate_beacon(cfg.beacon)
     _validate_tone(cfg.tone, cfg.beacon.interval)
+    _validate_roger(cfg.roger, cfg.beacon_enabled())
+    _validate_roger_tone(cfg.roger_tone)
     _validate_audio(cfg.audio)
     _validate_logging(cfg.logging)
 
@@ -242,21 +302,59 @@ def _validate_beacon(beacon: BeaconConfig) -> None:
     _require(count >= 1, "[beacon] channels must have at least one channel")
     _require(count <= MAX_CHANNELS,
              f"[beacon] only {MAX_CHANNELS} channel(s) supported in this version, got {count}")
-    _require(beacon.interval >= 1, "[beacon] interval must be >= 1 second")
+    _require(beacon.interval == 0 or beacon.interval >= 1,
+             "[beacon] interval must be 0 (no periodic beacon) or >= 1 second")
     _require(beacon.start_delay >= 0, "[beacon] start_delay must be >= 0")
 
 
+def _validate_tone_values(tone: ToneConfig, section: str) -> None:
+    """Value ranges shared by [tone] and [roger_tone]."""
+    _require(1 <= tone.repeat <= 10, f"[{section}] repeat must be 1-10")
+    for key in ("frequency", "duration"):
+        _validate_per_beep_count(getattr(tone, key), tone.repeat, section, key)
+    _require(all(20 <= f <= 20000 for f in tone.frequency),
+             f"[{section}] frequency must be 20-20000 Hz")
+    _require(all(0.01 <= d <= 10 for d in tone.duration),
+             f"[{section}] duration must be 0.01-10 seconds")
+    _require(0 < tone.volume <= 1, f"[{section}] volume must be > 0 and <= 1")
+    _require(0 <= tone.fade_ms * 2 <= min(tone.durations()) * 1000,
+             f"[{section}] fade_ms must be 0 to half of the shortest duration")
+    _require(0 <= tone.gap <= 10, f"[{section}] gap must be 0-10 seconds")
+
+
+def _validate_per_beep_count(values: list[float], repeat: int, section: str, key: str) -> None:
+    """One value (used for every beep) or at least one value per beep."""
+    _require(len(values) >= 1, f"[{section}] {key} must have at least one value")
+    _require(len(values) == 1 or len(values) >= repeat,
+             f"[{section}] {key} has {len(values)} values, but repeat = {repeat} needs at "
+             f"least {repeat} (or give one value for all beeps)")
+
+
 def _validate_tone(tone: ToneConfig, interval: float) -> None:
-    _require(20 <= tone.frequency <= 20000, "[tone] frequency must be 20-20000 Hz")
-    _require(0.01 <= tone.duration <= 10, "[tone] duration must be 0.01-10 seconds")
-    _require(0 < tone.volume <= 1, "[tone] volume must be > 0 and <= 1")
-    _require(0 <= tone.fade_ms * 2 <= tone.duration * 1000,
-             "[tone] fade_ms must be 0 to half of duration")
-    _require(1 <= tone.repeat <= 10, "[tone] repeat must be 1-10")
-    _require(0 <= tone.gap <= 10, "[tone] gap must be 0-10 seconds")
-    _require(tone.total_length() < interval,
-             f"[tone] the beep ({tone.total_length():.2f} s) must be shorter than "
-             f"[beacon] interval")
+    _validate_tone_values(tone, "tone")
+    if interval > 0:  # interval 0: no periodic beacon (only --once plays this tone)
+        _require(tone.total_length() < interval,
+                 f"[tone] the beep ({tone.total_length():.2f} s) must be shorter than "
+                 f"[beacon] interval")
+
+
+def _validate_roger(roger: RogerConfig, beacon_enabled: bool) -> None:
+    _require(roger.enabled or beacon_enabled,
+             "[beacon] interval = 0 turns the periodic beacon off, so [roger] enabled "
+             "must be true (otherwise the bot has nothing to do)")
+    _require(0.1 <= roger.hang_time <= 5, "[roger] hang_time must be 0.1-5 seconds")
+    _require(0 <= roger.min_transmission <= 60,
+             "[roger] min_transmission must be 0-60 seconds")
+    _require(-90 <= roger.voice_level_db <= 0, "[roger] voice_level_db must be -90 to 0")
+    _require(all(name.strip() for name in roger.ignore_users),
+             "[roger] ignore_users must not contain empty names")
+
+
+def _validate_roger_tone(tone: RogerToneConfig) -> None:
+    _validate_tone_values(tone, "roger_tone")
+    _require(tone.total_length() <= MAX_ROGER_LENGTH,
+             f"[roger_tone] the roger beep ({tone.total_length():.2f} s) must not be "
+             f"longer than {MAX_ROGER_LENGTH:.0f} s")
 
 
 def _validate_audio(audio: AudioConfig) -> None:

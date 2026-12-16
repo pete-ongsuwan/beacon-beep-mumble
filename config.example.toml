@@ -19,15 +19,42 @@ reconnect_delay = 30         # seconds between reconnect attempts
 # This version supports exactly one channel.
 channels = ["/"]
 interval = 60                # seconds from the start of one beep to the start of the next
+                             # 0 = no periodic beacon (roger-only mode, needs [roger] enabled)
 start_delay = 5              # seconds after joining the channel before the first beep
 
 [tone]
-frequency = 1000             # Hz
-duration = 0.2               # seconds for one beep
+# frequency and duration: one value per beep, e.g. frequency = [800, 1200] with repeat = 2.
+# A single value (1000 or [1000]) is used for every beep. A list with 2 or more values
+# needs at least `repeat` values; values after the first `repeat` are ignored.
+frequency = [1000]           # Hz
+duration = [0.22]            # seconds for one beep
 volume = 0.4                 # 0.0 - 1.0 (1.0 = full scale)
 fade_ms = 10                 # fade in/out per beep, avoids clicks
 repeat = 1                   # number of beeps per beacon (2 = double beep)
 gap = 0.15                   # seconds of silence between repeated beeps
+
+[roger]
+# Roger beep: the bot listens to the channel and beeps when someone stops talking.
+# Not active with --once.
+enabled = false
+hang_time = 0.3              # seconds without voice packets that end a transmission
+min_transmission = 0.5       # seconds of sound needed for a roger beep (filters clicks and other bots' beeps)
+voice_level_db = -45         # packets quieter than this (dBFS) count as silence; speech is about -20 to -40
+ignore_users = []            # user names to ignore (not case-sensitive), e.g. ["MusicBot"]
+skip_beacon = true           # true: skip a beacon that is due while someone is talking
+                             # false: play it anyway
+link_channel = true          # true: also react to users in linked channels
+                             # false: only to users in the bot's own channel
+
+[roger_tone]
+# Same keys and list rules as [tone]. The whole roger beep may be at most 2 seconds long.
+# Here: 800 Hz for 80 ms, 40 ms gap, then 1200 Hz for 100 ms.
+frequency = [800, 1200]      # Hz
+duration = [0.08, 0.1]       # seconds
+volume = 0.5
+fade_ms = 5
+repeat = 2
+gap = 0.04
 
 [audio]
 # Opus encoder bitrate in bits/s. The server's "bandwidth" setting is the upper limit

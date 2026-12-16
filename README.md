@@ -4,6 +4,8 @@ A small Linux service that connects to a Mumble server as a bot user and plays a
 beacon beep tone in a channel at a fixed interval.
 
 - All settings are in a TOML config file (server, channel, interval, tone, Opus bitrate).
+- Optional **roger beep**: a short beep after someone in the channel stops talking.
+  The periodic beacon can be turned off for a roger-only bot.
 - Runs as a systemd service; one service instance per config file.
 - Reconnects automatically, applies the audio settings again and joins the
   channel again. If someone moves the bot, it moves back before the next beep.
@@ -77,13 +79,21 @@ because it can contain a password.
 | | `tokens` | `[]` | Access tokens |
 | | `reconnect_delay` | `10` | Seconds between reconnect attempts |
 | `beacon` | `channels` | (required) | List with one channel: `"/"` (root), a name (`"Beacon"`) or a path (`"Ops/Radio/Beacon"`) |
-| | `interval` | `60` | Seconds from one beep to the next |
+| | `interval` | `60` | Seconds from one beep to the next; `0` = no periodic beacon (needs `[roger] enabled`) |
 | | `start_delay` | `2` | Seconds after joining before the first beep |
-| `tone` | `frequency` | `1000` | Hz |
-| | `duration` | `0.3` | Seconds for one beep |
+| `tone` | `frequency` | `1000` | Hz: a number, or a list with one value per beep (see below) |
+| | `duration` | `0.3` | Seconds per beep: a number, or a list with one value per beep |
 | | `volume` | `0.4` | 0.0 - 1.0 |
 | | `fade_ms` | `10` | Fade in/out, avoids clicks |
 | | `repeat`, `gap` | `1`, `0.15` | Beeps per beacon and silence between them |
+| `roger` | `enabled` | `false` | Listen to the channel and send a roger beep after each transmission |
+| | `hang_time` | `0.3` | Seconds without voice packets that end a transmission (0.1 - 5) |
+| | `min_transmission` | `0.5` | Seconds of sound a transmission needs for a roger beep (0 - 60) |
+| | `voice_level_db` | `-45` | Packets quieter than this (dBFS) count as silence (-90 - 0) |
+| | `ignore_users` | `[]` | User names to ignore, not case-sensitive (e.g. other bots) |
+| | `skip_beacon` | `true` | Skip a beacon that is due while someone is talking; `false` = play it anyway |
+| | `link_channel` | `true` | Also react to users in linked channels; `false` = only the bot's own channel |
+| `roger_tone` | (same keys as `tone`) | `[800, 1200]` Hz, `[0.08, 0.1]` s, volume `0.5`, `5` ms, repeat `2`, gap `0.04` | Sound of the roger beep, at most 2 s in total |
 | `audio` | `bitrate` | `40000` | Opus bitrate in bit/s (6000 - 510000, limited by the server) |
 | | `frames_per_packet_ms` | `20` | 10, 20, 40 or 60 |
 | | `codec_profile` | `audio` | Opus mode: `audio`, `voip`, `restricted_lowdelay` |
@@ -92,6 +102,57 @@ because it can contain a password.
 
 A channel name without `/` finds the first channel with this name anywhere on the
 server. If several channels have the same name, use the full path from the root.
+
+### Different tones per beep
+
+In `[tone]` and `[roger_tone]`, `frequency` and `duration` take one value per beep:
+
+```toml
+repeat = 2
+frequency = [800, 1200]
+duration = [0.08, 0.1]
+gap = 0.04             # 800 Hz for 80 ms, 40 ms silence, 1200 Hz for 100 ms
+```
+
+- A single value (`1000` or `[1000]`) is used for every beep.
+- A list with 2 or more values needs at least `repeat` values; with fewer, the config
+  check fails.
+- Values after the first `repeat` are ignored: with `repeat = 1`, the list above
+  plays only 800 Hz for 80 ms.
+- `volume`, `fade_ms` and `gap` are single values. `fade_ms` must be at most half of
+  the shortest duration.
+
+## Roger beep
+
+With `[roger] enabled = true`, the bot listens to its channel. When someone stops
+talking, it sends the `[roger_tone]` beep in the same channel.
+
+- **End of a transmission:** no voice packet from anyone for `hang_time` seconds.
+  Several people talking at the same time count as one transmission, and get one
+  roger beep. The roger beep follows about `hang_time` seconds after the last packet.
+- **Sound, not packets:** a transmission needs at least `min_transmission` seconds
+  of audio at or above `voice_level_db`. After a short push-to-talk click, the Mumble
+  client keeps sending packets for a second or two, but they contain silence (about
+  -60 to -70 dBFS); counting them would give clicks a roger beep. Speech is usually
+  about -20 to -40 dBFS (Mumble's automatic gain control). If quiet talkers get no
+  roger beep, lower `voice_level_db` (e.g. -50); if noise gives roger beeps, raise it.
+- **Ignored:** transmissions with too little sound (this also stops two roger bots
+  from answering each other's beeps), whispers and shouts, users in
+  `ignore_users`, and, with `link_channel = false`, users in linked channels. The
+  bot never hears its own audio.
+- **Linked channels:** the server sends the bot speech from its own channel and
+  from linked channels. The roger beep is also heard in the linked channels, as
+  for any other user.
+- **Beacon while someone talks:** with `skip_beacon = true` that beacon is skipped
+  (log: `channel is busy; beacon skipped`) and the next one plays at its normal
+  time. If a roger beep is playing when a beacon is due, the beacon follows it.
+- **Roger only:** set `[beacon] interval = 0`. The bot joins the channel and only
+  sends roger beeps. If someone moves it to another channel, it skips roger beeps
+  there and moves back within 30 seconds. A missing channel is logged every 30 seconds.
+- **Permissions:** the bot needs **Speak** in the channel, and it must not be
+  deafened. Listening costs some CPU, because pymumble decodes every received
+  voice packet.
+- `--once` does not listen; it only sends one beacon beep (also with `interval = 0`).
 
 ## Several bots / several servers
 

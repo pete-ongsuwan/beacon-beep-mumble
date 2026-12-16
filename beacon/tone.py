@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import sys
 from array import array
+from typing import Sequence
 
 SAMPLE_RATE = 48000
 BYTES_PER_SAMPLE = 2
@@ -18,9 +19,29 @@ MAX_AMPLITUDE = 32767  # largest positive 16-bit sample value
 TAIL_SILENCE = 0.06
 
 
+def per_beep(values: float | Sequence[float], repeat: int) -> list[float]:
+    """One value for each of the `repeat` beeps.
+
+    - a single value (or a list with one value) is used for every beep,
+    - a longer list gives one value per beep; values after the first `repeat` are ignored,
+    - a list with 2 or more values but fewer than `repeat` is an error
+      (config.py reports it as a config error before this is called).
+    """
+    if isinstance(values, (int, float)):
+        values = [values]
+    values = list(values)
+    if not values:
+        raise ValueError("at least one value is needed")
+    if len(values) == 1:
+        return values * repeat
+    if len(values) < repeat:
+        raise ValueError(f"{len(values)} values, but repeat = {repeat} needs at least {repeat}")
+    return values[:repeat]
+
+
 def make_beep(
-    frequency: float = 1000.0,
-    duration: float = 0.3,
+    frequency: float | Sequence[float] = 1000.0,
+    duration: float | Sequence[float] = 0.3,
     volume: float = 0.4,
     fade_ms: float = 10.0,
     repeat: int = 1,
@@ -29,17 +50,23 @@ def make_beep(
 ) -> bytes:
     """Return PCM bytes: `repeat` sine beeps with `gap` seconds of silence between them.
 
-    Each beep fades in and out over `fade_ms` to avoid audible clicks.
-    The parameter names match the [tone] config section.
+    `frequency` and `duration` are a single value (used for every beep) or a list
+    with one value per beep (see per_beep()). Each beep fades in and out over
+    `fade_ms` to avoid audible clicks. The parameter names match the [tone] config
+    section.
     """
-    tone = _sine(frequency, duration, volume, fade_ms, sample_rate)
+    frequencies = per_beep(frequency, repeat)
+    durations = per_beep(duration, repeat)
     gap_silence = _silence(gap, sample_rate)
+    tones: dict[tuple[float, float], array] = {}  # beeps with the same values are made once
 
     samples = array("h")
-    for i in range(repeat):
+    for i, key in enumerate(zip(frequencies, durations)):
         if i:
             samples.extend(gap_silence)
-        samples.extend(tone)
+        if key not in tones:
+            tones[key] = _sine(key[0], key[1], volume, fade_ms, sample_rate)
+        samples.extend(tones[key])
     samples.extend(_silence(TAIL_SILENCE, sample_rate))
 
     if sys.byteorder == "big":  # Mumble expects little-endian samples

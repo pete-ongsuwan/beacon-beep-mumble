@@ -29,9 +29,59 @@ def test_defaults():
     cfg = parse_config(copy.deepcopy(MINIMAL))
     assert cfg.server.username == "BeaconBot"
     assert cfg.beacon.interval == 60.0
-    assert cfg.tone.frequency == 1000.0
+    assert cfg.tone.frequency == [1000.0]
+    assert cfg.tone.duration == [0.3]
     assert cfg.audio.frames_per_packet_ms == 20
     assert cfg.logging.level == "INFO"
+    assert cfg.roger.enabled is False
+    assert cfg.roger.skip_beacon is True
+    assert cfg.roger.link_channel is True
+    assert cfg.roger.voice_level_db == -45.0
+    tone = cfg.roger_tone                       # two-tone default
+    assert (tone.frequency, tone.duration) == ([800.0, 1200.0], [0.08, 0.1])
+    assert (tone.volume, tone.fade_ms, tone.repeat, tone.gap) == (0.5, 5.0, 2, 0.04)
+    assert cfg.beacon_enabled()
+
+
+@pytest.mark.parametrize("section", ["tone", "roger_tone"])
+@pytest.mark.parametrize("value, expected", [
+    (1000, [1000.0]),            # a number becomes a list
+    (1000.5, [1000.5]),
+    ([800], [800.0]),
+    ([800, 1200], [800.0, 1200.0]),
+])
+def test_frequency_number_or_list(section, value, expected):
+    cfg = parse_config(with_values(section, frequency=value, repeat=1))
+    assert getattr(cfg, section).frequency == expected
+
+
+def test_per_beep_values():
+    cfg = parse_config(with_values("tone", frequency=[800, 1200], duration=[0.08, 0.1],
+                                   repeat=2, gap=0.04))
+    assert cfg.tone.frequencies() == [800.0, 1200.0]
+    assert cfg.tone.durations() == [0.08, 0.1]
+    assert cfg.tone.total_length() == pytest.approx(0.08 + 0.04 + 0.1)
+
+
+def test_one_value_is_used_for_every_beep():
+    cfg = parse_config(with_values("tone", frequency=1200, duration=[0.1], repeat=3))
+    assert cfg.tone.frequencies() == [1200.0] * 3
+    assert cfg.tone.total_length() == pytest.approx(3 * 0.1 + 2 * 0.15)
+
+
+def test_extra_values_are_ignored():
+    cfg = parse_config(with_values("tone", frequency=[800, 1200], duration=[0.08, 0.1],
+                                   repeat=1))
+    assert cfg.tone.frequencies() == [800.0]
+    assert cfg.tone.total_length() == pytest.approx(0.08)
+
+
+def test_roger_only_mode():
+    raw = with_values("beacon", interval=0)
+    raw["roger"] = {"enabled": True}
+    raw["tone"] = {"duration": 5.0}            # no "shorter than interval" check
+    cfg = parse_config(raw)
+    assert not cfg.beacon_enabled()
 
 
 def test_int_is_accepted_for_float_and_converted():
@@ -57,10 +107,33 @@ def test_log_level_is_case_insensitive():
     (with_values("beacon", channels=[]), "at least one channel"),
     (with_values("beacon", channels=["A", "B"]), "only 1 channel"),
     (with_values("beacon", channels="Beacon"), "channels must be of type list[str]"),
-    (with_values("beacon", interval=0.5), "interval must be >= 1"),
+    (with_values("beacon", interval=0.5), "interval must be 0 (no periodic beacon) or >= 1"),
+    (with_values("beacon", interval=0), "[roger] enabled must be true"),
+    (with_values("roger", enabled="yes"), "enabled must be of type bool"),
+    (with_values("roger", hangtime=1), "[roger] unknown key"),
+    (with_values("roger", hang_time=0.05), "hang_time must be 0.1-5"),
+    (with_values("roger", min_transmission=-1), "min_transmission must be 0-60"),
+    (with_values("roger", voice_level_db=3), "voice_level_db must be -90 to 0"),
+    (with_values("roger", ignore_users=[" "]), "ignore_users must not contain empty names"),
+    (with_values("roger_tone", volume=2), "[roger_tone] volume"),
+    (with_values("roger_tone", duration=1.5, repeat=2), "must not be longer than 2 s"),
     (with_values("beacon", interval=True), "interval must be of type float"),
     (with_values("tone", volume=1.5), "volume"),
     (with_values("tone", fade_ms=200, duration=0.3), "fade_ms"),
+    (with_values("tone", fade_ms=50, duration=[0.3, 0.08], repeat=2),
+     "fade_ms must be 0 to half of the shortest duration"),
+    (with_values("tone", frequency=[], repeat=1), "frequency must have at least one value"),
+    (with_values("tone", frequency=[800, 1200], repeat=3),
+     "frequency has 2 values, but repeat = 3 needs at least 3"),
+    (with_values("roger_tone", frequency=1000, duration=[0.1, 0.1], repeat=3),
+     "[roger_tone] duration has 2 values"),
+    (with_values("tone", frequency=[800, 30000], repeat=1), "frequency must be 20-20000"),
+    (with_values("tone", duration=[0.1, 20], repeat=2), "duration must be 0.01-10"),
+    (with_values("tone", frequency="1000"), "frequency must be a number or a list of numbers"),
+    (with_values("tone", frequency=[800, True]), "frequency must be a number or a list"),
+    (with_values("tone", frequency=True), "frequency must be a number or a list"),
+    ({**with_values("tone", duration=[2.0, 3.0], repeat=2, gap=0.5),
+      "beacon": {"channels": ["A"], "interval": 5}}, "shorter than"),
     ({**with_values("tone", duration=2.0, repeat=3, gap=0.5),
       "beacon": {"channels": ["A"], "interval": 5}}, "shorter than"),
     (with_values("audio", bitrate=1000), "bitrate must be"),
