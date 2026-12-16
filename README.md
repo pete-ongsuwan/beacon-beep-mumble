@@ -55,6 +55,9 @@ journalctl -u mumble-beacon@default -f
 
 To update, run `sudo ./install.sh` again and restart the service.
 
+To install into a folder and with a service user of your choice (git clone + venv,
+without `install.sh`), follow [docs/manual-install.md](docs/manual-install.md).
+
 ## Configuration
 
 See [config.example.toml](config.example.toml) for all settings with comments.
@@ -148,7 +151,8 @@ sudo systemctl restart mumble-beacon@default
 
 The rule for the whole folder makes files added later (e.g. by `git pull`) get a normal
 label too. `semanage` is in the `policycoreutils-python-utils` package. `install.sh`
-installs to `/opt/mumble-beacon`, which already has correct labels.
+installs to `/opt/mumble-beacon`, which already has correct labels. More details are in
+[docs/manual-install.md](docs/manual-install.md#6-selinux-rhel--rocky--almalinux).
 
 ## Command line
 

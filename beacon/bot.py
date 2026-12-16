@@ -9,7 +9,7 @@ from dataclasses import asdict
 from typing import Any, Callable
 
 from . import __version__, compat
-from .config import Config
+from .config import VALID_PACKET_MS, Config
 from .targets import Target, create_target, current_channel_id
 from .tone import make_beep, pcm_duration
 
@@ -132,10 +132,10 @@ class BeaconBot:
                  "(server max bandwidth: %s bit/s)",
                  actual if actual is not None else "?", a.frames_per_packet_ms,
                  a.codec_profile, m.server_max_bandwidth or "not set")
-        if actual is not None and actual < a.bitrate:
-            log.warning("bitrate %d bit/s is limited by the server to %d bit/s "
-                        "(raise 'bandwidth' in the server config to allow more)",
-                        a.bitrate, actual)
+        warning = bitrate_limit_warning(a.bitrate, m.server_max_bandwidth,
+                                        a.frames_per_packet_ms)
+        if warning:
+            log.warning("%s", warning)
 
         self.target.reset(m)
 
@@ -220,6 +220,37 @@ class BeaconBot:
             if self.stop_event.wait(0.05):
                 return
         self.stop_event.wait(0.5)  # let the last packet leave the socket
+
+
+def bitrate_limit_warning(bitrate: int, server_max_bandwidth: int | None,
+                          packet_ms: int) -> str | None:
+    """Return a warning when the server limit lowers the configured bitrate, else None.
+
+    The message gives the highest bitrate allowed and the config changes that
+    remove the warning (lower bitrate, or larger packets = less overhead).
+    """
+    if not server_max_bandwidth:
+        return None
+    overhead = compat.opus_overhead_bps(packet_ms / 1000)
+    allowed = server_max_bandwidth - overhead
+    if bitrate <= allowed:
+        return None
+
+    fixes = [f"set [audio] bitrate = {max(allowed, 0)} or lower"]
+    for ms in VALID_PACKET_MS:
+        if ms > packet_ms:
+            limit = server_max_bandwidth - compat.opus_overhead_bps(ms / 1000)
+            if limit >= bitrate:
+                fixes.append(f"set [audio] frames_per_packet_ms = {ms} "
+                             f"(allows up to {limit} bit/s)")
+                break
+    fixes.append(f"raise 'bandwidth' in the Mumble server config to at least "
+                 f"{bitrate + overhead}")
+
+    return (f"bitrate {bitrate} bit/s is limited by the server to {max(allowed, 0)} bit/s: "
+            f"server max bandwidth {server_max_bandwidth} bit/s includes about "
+            f"{overhead} bit/s protocol overhead at {packet_ms} ms packets. "
+            f"To remove this warning: " + "; or ".join(fixes))
 
 
 def _create_pymumble(cfg: Config) -> Any:

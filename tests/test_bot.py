@@ -6,7 +6,7 @@ import time
 import pytest
 
 from beacon import compat
-from beacon.bot import BeaconBot
+from beacon.bot import BeaconBot, bitrate_limit_warning
 from beacon.config import parse_config
 from beacon.tone import make_beep
 
@@ -60,6 +60,31 @@ def test_bitrate_limited_by_server(caplog):
     assert bot.run(once=True) == 0
     assert fake.sound_output.encoder.bitrate == 40000 - compat.opus_overhead_bps(0.02)
     assert "limited by the server" in caplog.text
+
+
+def test_bitrate_warning_text():
+    # real case: server bandwidth 56000, 20 ms packets -> 19600 overhead
+    msg = bitrate_limit_warning(40000, 56000, 20)
+    assert "limited by the server to 36400 bit/s" in msg
+    assert "bitrate = 36400 or lower" in msg
+    assert "frames_per_packet_ms = 40 (allows up to 46200 bit/s)" in msg
+    assert "at least 59600" in msg
+
+
+def test_bitrate_warning_no_packet_fix_when_it_does_not_help():
+    msg = bitrate_limit_warning(60000, 56000, 20)
+    assert "frames_per_packet_ms" not in msg
+    assert "at least 79600" in msg
+
+
+@pytest.mark.parametrize("bitrate, server_max, packet_ms", [
+    (32000, 56000, 20),     # fits
+    (36400, 56000, 20),     # exactly at the limit
+    (40000, None, 20),      # server sent no limit
+    (40000, 0, 20),
+])
+def test_no_bitrate_warning(bitrate, server_max, packet_ms):
+    assert bitrate_limit_warning(bitrate, server_max, packet_ms) is None
 
 
 def test_unknown_channel_fails_once():
