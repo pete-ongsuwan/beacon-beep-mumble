@@ -42,7 +42,7 @@ mkdir -p "$APP_DIR"
 rm -rf "$APP_DIR/src"
 mkdir -p "$APP_DIR/src"
 cp -r "$SRC_DIR/beacon" "$SRC_DIR/pyproject.toml" "$SRC_DIR/README.md" \
-      "$SRC_DIR/requirements.txt" "$APP_DIR/src/"
+      "$SRC_DIR/LICENSE" "$SRC_DIR/requirements.txt" "$APP_DIR/src/"
 if [[ ! -x "$APP_DIR/venv/bin/python" ]]; then
     "$PYTHON" -m venv "$APP_DIR/venv"
 fi

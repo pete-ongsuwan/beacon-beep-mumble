@@ -59,6 +59,11 @@ To update, run `sudo ./install.sh` again and restart the service.
 
 See [config.example.toml](config.example.toml) for all settings with comments.
 
+Without `install.sh`, you can keep the config in the repo folder: copy
+`config.example.toml` to `config.toml` (git ignores this file) and run
+`mumble-beacon --config config.toml`. Make it readable only by the service user,
+because it can contain a password.
+
 | Section | Key | Default | Meaning |
 |---|---|---|---|
 | `server` | `host` | (required) | Server name or IP address |
@@ -168,3 +173,7 @@ Add a `WhisperTarget` that sends to several channel ids with
 `sound_output.set_whisper(ids, channel=True)`, return it from `create_target()` when
 the list has more than one channel, and raise `MAX_CHANNELS` in
 [beacon/config.py](beacon/config.py). The config format already uses a list.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

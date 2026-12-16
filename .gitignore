@@ -7,3 +7,5 @@ dist/
 *.pem
 *.key
 /test*.toml
+# local config with real settings (copy of config.example.toml)
+/config.toml
