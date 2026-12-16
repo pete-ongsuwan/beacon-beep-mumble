@@ -220,6 +220,28 @@ sudo systemctl restart mumble-beacon
 While the service fails, systemd retries every 10 s (`RestartSec=10`), so the audit
 log shows one denied line about every 10 s. This stops once the service starts.
 
+### Check the labels later
+
+With the rules in place, files that `git pull` creates get the right label
+automatically. To check without changing anything, run a dry run (`-n`):
+
+```bash
+sudo restorecon -Rnv "$(readlink -f APP_DIR)"     # no output = all labels correct
+```
+
+Do not add `-F` to this check. With `-F`, `restorecon` also compares the SELinux
+*user* part of the label and lists every file created by a logged-in user, e.g.
+
+```
+Would relabel .../beacon/bot.py from unconfined_u:object_r:usr_t:s0 to system_u:object_r:usr_t:s0
+```
+
+Here the **type** (`usr_t`, the third part) does not change, so the label is fine:
+access decisions use the type, not the user part.
+
+Run `restorecon -RFv` for real only when files were moved in with `mv`, or after
+deleting and re-creating `.venv` (a new `.venv/bin` would get `usr_t` instead of `bin_t`).
+
 ## 7. Daily operation
 
 ### Logs
@@ -265,6 +287,17 @@ sudo systemctl restart mumble-beacon
 ```
 
 Run `git pull` as the user who owns the clone, so new files get the right owner and group.
+
+What to do after a pull depends on what changed (`git diff --stat HEAD@{1}` lists the files):
+
+| What changed | What to do |
+|---|---|
+| Only docs (`*.md`) | Nothing |
+| Code (`beacon/*.py`) | `sudo systemctl restart mumble-beacon` |
+| `requirements.txt` | `pip install -r requirements.txt`, then restart |
+
+On SELinux systems, no `restorecon` is needed after a pull; to be sure, run the
+dry run from [step 6](#check-the-labels-later).
 
 ## Troubleshooting
 
