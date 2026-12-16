@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mumble-beacon"
+dynamic = ["version"]
+description = "Play a beacon beep in a Mumble channel at a fixed interval"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    # 1.6.1 is the latest release on PyPI; beacon/compat.py fixes it for Python 3.12+.
+    # It also installs opuslib (needs the system libopus) and protobuf 3.12.2.
+    "pymumble==1.6.1",
+    "tomli>=1.1; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+mumble-beacon = "beacon.__main__:main"
+
+[tool.setuptools]
+packages = ["beacon"]
+
+[tool.setuptools.dynamic]
+version = { attr = "beacon.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

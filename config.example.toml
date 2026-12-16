@@ -1,0 +1,40 @@
+# mumble-beacon config file
+# Installed copy: /etc/mumble-beacon/<name>.toml  (service: mumble-beacon@<name>)
+# Check it with:  mumble-beacon --check-config --config /etc/mumble-beacon/<name>.toml
+
+[server]
+host = "mumble.example.com"
+port = 64738
+username = "BeaconBot"
+password = ""                # server password, if the server has one
+certfile = ""                # client certificate (PEM), needed for a registered bot user
+keyfile = ""                 # private key (PEM); leave empty if it is inside certfile
+tokens = []                  # access tokens, e.g. ["beacon-token"], for channels protected by tokens
+reconnect_delay = 10         # seconds between reconnect attempts
+
+[beacon]
+# Channel to beep in. Use a name ("Beacon": first channel with this name)
+# or a path from the root ("Ops/Radio/Beacon"). "" or "/" means the root channel.
+# This version supports exactly one channel.
+channels = ["Beacon"]
+interval = 60                # seconds from the start of one beep to the start of the next
+start_delay = 2              # seconds after joining the channel before the first beep
+
+[tone]
+frequency = 1000             # Hz
+duration = 0.3               # seconds for one beep
+volume = 0.4                 # 0.0 - 1.0 (1.0 = full scale)
+fade_ms = 10                 # fade in/out per beep, avoids clicks
+repeat = 1                   # number of beeps per beacon (2 = double beep)
+gap = 0.15                   # seconds of silence between repeated beeps
+
+[audio]
+# Opus encoder bitrate in bits/s. The server's "bandwidth" setting is the upper limit
+# (it includes about 20 kbit/s of protocol overhead at 20 ms packets).
+bitrate = 40000
+frames_per_packet_ms = 20    # audio per packet: 10, 20, 40 or 60 ms
+codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdelay"
+
+[logging]
+level = "INFO"               # DEBUG shows every beep
+pymumble_debug = false       # very verbose protocol log from pymumble

@@ -1,0 +1,33 @@
+# One instance per config file: mumble-beacon@NAME uses /etc/mumble-beacon/NAME.toml
+#   systemctl enable --now mumble-beacon@default
+[Unit]
+Description=Mumble beacon beep bot (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mumblebot
+Group=mumblebot
+ExecStartPre=/opt/mumble-beacon/venv/bin/mumble-beacon --check-config --config /etc/mumble-beacon/%i.toml
+ExecStart=/opt/mumble-beacon/venv/bin/mumble-beacon --config /etc/mumble-beacon/%i.toml
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

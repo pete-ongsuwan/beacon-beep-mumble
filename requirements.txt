@@ -1,0 +1,9 @@
+# Exact versions for a repeatable install (used by install.sh).
+# Install: pip install -r requirements.txt
+# System package also needed: libopus (apt: libopus0, dnf: opus)
+
+pymumble==1.6.1          # Mumble client library (latest on PyPI)
+opuslib==3.0.1           # Opus encoder bindings, required by pymumble
+protobuf==3.12.2         # Mumble protocol messages; pymumble requires exactly this version
+six==1.17.0              # required by protobuf 3.12.2
+tomli==2.0.1; python_version < "3.11"   # TOML reader; built into Python 3.11+ as tomllib
