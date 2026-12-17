@@ -252,9 +252,9 @@ channel as soon as it exists. It does not beep in another channel.
 |---|---|
 | [requirements.txt](requirements.txt) | Exact versions needed to run the bot (install.sh uses it) |
 | [requirements-dev.txt](requirements-dev.txt) | The above plus pytest |
-| [pyproject.toml](pyproject.toml) | Package definition with the same dependencies (less strict), and the `mumble-beacon` command |
+| [pyproject.toml](pyproject.toml) | Package definition: Python 3.11+, the direct dependency `pymumble` (pip installs the rest with it), and the `mumble-beacon` command |
 
-If you change a version in `requirements.txt`, also check the `dependencies` in `pyproject.toml`.
+If you change the `pymumble` version in `requirements.txt`, change it in `pyproject.toml` too.
 
 ## Development
 

@@ -178,7 +178,7 @@ def test_unreadable_config_is_a_config_error(tmp_path):
 
 
 def test_invalid_certificate_is_a_config_error(tmp_path):
-    # F3: a bad certificate is reported when the config is checked, not at connect time
+    # a bad certificate is reported when the config is checked, not at connect time
     cert = tmp_path / "bot.pem"
     cert.write_text("not a certificate", encoding="utf-8")
     with pytest.raises(ConfigError, match="cannot load the client certificate"):

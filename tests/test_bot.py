@@ -202,7 +202,7 @@ def warnings_matching(caplog, text):
 
 
 def test_not_connected_warning_counts_from_disconnection(caplog, monkeypatch):
-    # F1: the timer must start when the connection is lost, not at the last connection
+    # the timer must start when the connection is lost, not at the last connection
     monkeypatch.setattr(bot_module, "NOT_CONNECTED_WARN_EVERY", 0.3)
     bot, fake = make_bot()
     t, _ = run_in_thread(bot)
@@ -214,7 +214,7 @@ def test_not_connected_warning_counts_from_disconnection(caplog, monkeypatch):
         seconds = float(warnings_matching(caplog, "still not connected")[0]
                         .rsplit("after ", 1)[1].split(" s")[0])
         # The log rounds to whole seconds. Counted from the disconnection it is
-        # about 0.5 s ("0" or "1"); the old bug counted from the connection (>= 2 s).
+        # about 0.5 s ("0" or "1"); counted from the connection it would be >= 2 s.
         assert seconds <= 1
     finally:
         bot.stop()
@@ -222,7 +222,7 @@ def test_not_connected_warning_counts_from_disconnection(caplog, monkeypatch):
 
 
 def test_once_gives_up_when_server_never_answers(monkeypatch, caplog):
-    # F2: --once must not wait forever
+    # --once must not wait forever
     monkeypatch.setattr(bot_module, "CONNECT_TIMEOUT", 0.5)
     bot, fake = make_bot(connect_on_start=False)
     start = time.monotonic()
@@ -232,7 +232,7 @@ def test_once_gives_up_when_server_never_answers(monkeypatch, caplog):
 
 
 def test_missing_channel_logs_beep_skipped_only_for_a_beep(caplog):
-    # F4: joining fails right after connecting -> no "beep skipped" for that
+    # joining fails right after connecting -> no "beep skipped" for that
     raw = copy.deepcopy(RAW)
     raw["beacon"]["channels"] = ["Nope"]
     bot, _ = make_bot(raw)
@@ -242,7 +242,7 @@ def test_missing_channel_logs_beep_skipped_only_for_a_beep(caplog):
 
 
 def test_resolve_root_without_root_channel():
-    # F5: a missing root channel is reported, not a crash
+    # a missing root channel is reported, not a crash
     fake = FakeMumble()
     del fake.channels[0]
     with pytest.raises(ChannelNotFound):

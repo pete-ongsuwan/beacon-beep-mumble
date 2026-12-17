@@ -72,7 +72,7 @@ TOML → one dataclass per section (`_build`) → `_normalize` → `_validate` (
 ## Conventions and constraints
 
 - Python 3.11 is the minimum (`requires-python` in pyproject.toml, checked by `install.sh`, which also re-creates a venv from an older Python). `tomllib` is used directly; there is no `tomli` fallback.
-- Dependencies are listed twice: exact versions in [requirements.txt](requirements.txt) (used by `install.sh`) and ranges in [pyproject.toml](pyproject.toml). Keep them in sync.
+- Dependencies are listed twice: [requirements.txt](requirements.txt) (used by `install.sh`) pins every package exactly, [pyproject.toml](pyproject.toml) lists only the direct dependency `pymumble==1.6.1`. Keep the `pymumble` version the same in both, and add any new direct dependency to both.
 - `.sh`, `.service`, `.toml` and `.py` files must keep LF line endings ([.gitattributes](.gitattributes)); the files are written on Windows but run on Linux.
 - Exit codes are part of the interface (used by systemd and documented in README): 0 OK, 1 connection/beep failure, 2 config error, 3 libopus missing. Use the constants in [beacon/exit_codes.py](beacon/exit_codes.py), not bare numbers.
 - Deployed layout (from `install.sh`): code and venv in `/opt/mumble-beacon`, configs in `/etc/mumble-beacon` (owned by `root:mumblebot`, mode 640 because they can hold passwords), service user `mumblebot`.

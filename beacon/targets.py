@@ -1,7 +1,8 @@
 """Where the beep is sent.
 
 A Target decides how the bot's audio reaches the configured channel(s).
-The bot calls `reset()` after every (re)connection and `prepare()` before every beep.
+The bot calls `reset()` after every (re)connection, `prepare()` before every beacon
+beep (and in roger-only mode to move back), and `is_ready()` before a roger beep.
 A target logs why it is not ready; the bot logs that the beep was skipped.
 
 Extension point for several channels on the same server

@@ -64,8 +64,8 @@ nano config.toml
 
 `config.toml` is ignored by git, so `git pull` does not touch it and it cannot be
 committed by mistake. Set at least `[server] host`, `port`, `username`, and
-`[beacon] channels`. All settings are described in the README and in the comments of
-`config.example.toml`.
+`[beacon] channels` (left out, it is the root channel). All settings are described
+in the README and in the comments of `config.example.toml`.
 
 The file can contain a password. Make it readable only by its owner and the shared
 group:
@@ -101,7 +101,7 @@ connect within 30 s). Listen in the channel with a Mumble client. The log should
 
 ```
 INFO beacon.bot: connecting to <host>:<port> as '<username>'
-INFO beacon.bot: beacon: channel '<channel>', every 60 s, 1000 Hz x1
+INFO beacon.bot: beacon: channel '<channel>', every 60 s, 1000 Hz, 220 ms
 INFO beacon.bot: connected; Opus bitrate 32000 bit/s, 20 ms packets, profile 'audio' (server max bandwidth: 56000 bit/s)
 ```
 
@@ -275,8 +275,8 @@ sudo systemctl restart mumble-beacon
 ```
 
 The first beep comes `start_delay` seconds after the bot joins the channel, then every
-`interval` seconds. `interval` must be longer than the whole beep (`repeat × duration
-+ (repeat − 1) × gap`).
+`interval` seconds. `interval` must be longer than the whole beep (the durations of
+all `repeat` beeps + (`repeat` − 1) × `gap`).
 
 ### Update
 
