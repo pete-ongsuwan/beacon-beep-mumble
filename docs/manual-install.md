@@ -20,7 +20,7 @@ Placeholders used below (replace them with your own values):
 - Linux with systemd
 - Python 3.11 or newer (on RHEL / Rocky / AlmaLinux 9 the default `python3` is 3.9:
   `sudo dnf install python3.11`)
-- git
+- git, or a release archive (see [step 8](#8-install-or-update-from-a-targz-archive-without-git))
 - The Opus library (pip cannot install it):
 
   ```bash
@@ -28,8 +28,8 @@ Placeholders used below (replace them with your own values):
   sudo apt install libopus0    # Debian / Ubuntu
   ```
 
-- On the Mumble server: the bot needs the **Enter** and **Speak** permissions in the
-  target channel. Ask the server admin for the server's `bandwidth` setting if you
+- On the Mumble server: the bot needs the **Enter**, **Speak** and **Text message**
+  permissions in the target channel (Text message: for the startup chat message). Ask the server admin for the server's `bandwidth` setting if you
   want to choose the bitrate (see step 4).
 
 ## 2. Clone and install
@@ -49,6 +49,9 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip install -e .
 ```
+
+Without git (or if the server cannot reach GitHub), install from a `.tar.gz` archive
+instead: see [step 8](#8-install-or-update-from-a-targz-archive-without-git).
 
 `pip install -e .` creates the command `.venv/bin/mumble-beacon`. Because it is an
 editable install, the venv uses the code in `APP_DIR` directly: after a `git pull`,
@@ -299,6 +302,97 @@ What to do after a pull depends on what changed (`git diff --stat HEAD@{1}` list
 
 On SELinux systems, no `restorecon` is needed after a pull; to be sure, run the
 dry run from [step 6](#check-the-labels-later).
+
+Without git, update from a `.tar.gz` archive: see
+[step 8](#update-from-an-archive).
+
+## 8. Install or update from a .tar.gz archive (without git)
+
+Use a release archive when the server has no git, or cannot reach GitHub. For
+example, **github.com has no IPv6 address**, so a server with only IPv6 cannot
+`git clone`, `git pull` or download from GitHub. Download the archive on another
+computer and copy it to the server. PyPI works over IPv6, so `pip install` still works.
+
+### Download and copy
+
+Each release has a tag (`v0.2.0`, ...); the newest code is on `main`:
+
+```bash
+# on a computer that can reach GitHub (curl and scp also exist on Windows 10/11)
+curl -L -o beacon-beep-mumble-0.2.0.tar.gz \
+    https://github.com/pete-ongsuwan/beacon-beep-mumble/archive/refs/tags/v0.2.0.tar.gz
+# newest code instead of a release:
+#   .../beacon-beep-mumble/archive/refs/heads/main.tar.gz
+
+scp beacon-beep-mumble-0.2.0.tar.gz USER@SERVER:~/
+# an IPv6 address needs brackets:  scp FILE "USER@[2001:db8::10]:~/"
+```
+
+The archive contains one top folder (`beacon-beep-mumble-0.2.0/`). It has no
+`config.toml`, `.venv` or `.git`.
+
+### First install from an archive
+
+Unpack **directly into `APP_DIR`** (not into `/tmp` and then `mv`, see
+[step 6](#6-selinux-rhel--rocky--almalinux)). `--strip-components=1` drops the top folder:
+
+```bash
+sudo mkdir -p APP_DIR
+sudo chown "$USER":SHARED_GROUP APP_DIR
+tar -xzf ~/beacon-beep-mumble-0.2.0.tar.gz -C APP_DIR --strip-components=1
+```
+
+Then continue with the venv commands of [step 2](#2-clone-and-install) (from
+`cd APP_DIR`), and steps 3 to 6 as usual.
+
+### Update from an archive
+
+Unpacking over the old folder would keep files that were deleted in the new version.
+Unpack into an empty staging folder instead, and copy it with `rsync --delete`, which
+keeps your own files (`--exclude`) and removes the old ones. Run these commands as
+the owner of `APP_DIR`, not as root:
+
+```bash
+rm -rf ~/beacon-release && mkdir ~/beacon-release
+tar -xzf ~/beacon-beep-mumble-0.2.0.tar.gz -C ~/beacon-release --strip-components=1
+
+# preview first (-n): lists what would change, changes nothing
+rsync -rltn --delete --itemize-changes \
+    --exclude config.toml --exclude .venv --exclude .git \
+    --exclude __pycache__ --exclude '*.egg-info' \
+    ~/beacon-release/ APP_DIR/
+
+# the same without -n copies the files
+rsync -rlt --delete \
+    --exclude config.toml --exclude .venv --exclude .git \
+    --exclude __pycache__ --exclude '*.egg-info' \
+    ~/beacon-release/ APP_DIR/
+```
+
+- The trailing `/` after `~/beacon-release/` matters: it copies the folder's
+  *contents* into `APP_DIR`.
+- Add an `--exclude` for every other file of your own in `APP_DIR` (e.g. a second
+  config file). In the preview, `*deleting` lines show what `--delete` would remove.
+- `rsync -rlt` (not `-a`) does not copy owner, group or SELinux labels from the staging
+  folder: new files get your user and the label of `APP_DIR`, as with `git pull`.
+- If `APP_DIR` was a git clone before, `.git` stays (excluded), and `git status` will
+  list the new files as local changes. Delete `APP_DIR/.git` if you no longer use git.
+
+Then update the venv, check and restart:
+
+```bash
+cd APP_DIR
+.venv/bin/python -m pip install -r requirements.txt   # quick if nothing changed
+.venv/bin/python -m pip install -e .                  # updates the installed version number
+sudo -u SERVICE_USER APP_DIR/.venv/bin/mumble-beacon --version
+sudo -u SERVICE_USER APP_DIR/.venv/bin/mumble-beacon --check-config --config APP_DIR/config.toml
+sudo systemctl restart mumble-beacon
+```
+
+- If `SERVICE_USER` reads the files through `SHARED_GROUP`, repeat the `chgrp`/`chmod`
+  commands of [step 3](#permissions-when-the-service-user-is-not-the-owner).
+- On SELinux systems, run the [labels dry run](#check-the-labels-later).
+- To go back to the previous version, run the same steps with the older archive.
 
 ## Troubleshooting
 
