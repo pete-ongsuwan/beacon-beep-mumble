@@ -2,8 +2,10 @@
 
 A Target decides how the bot's audio reaches the configured channel(s).
 The bot calls `reset()` after every (re)connection, `prepare()` before every beacon
-beep (and in roger-only mode to move back), and `is_ready()` before a roger beep.
+beep (and in roger-only mode to move back), and `is_ready()` before a roger beep
+and before the startup chat message, which it sends with `send_text()`.
 A target logs why it is not ready; the bot logs that the beep was skipped.
+A WhisperTarget's send_text() would send the text to every configured channel.
 
 Extension point for several channels on the same server
 -------------------------------------------------------
@@ -94,6 +96,14 @@ class Target(ABC):
         """True if audio sent now reaches the target. Changes nothing and logs nothing."""
 
     @abstractmethod
+    def send_text(self, mumble: MumbleClient, html: str) -> bool:
+        """Send a chat message (HTML) to the target channel(s). Return False if it cannot.
+
+        Log the reason before returning False. pymumble errors (e.g. text too
+        long) are raised to the caller.
+        """
+
+    @abstractmethod
     def describe(self) -> str:
         """Short text for log messages, e.g. "channel 'Beacon'"."""
 
@@ -140,6 +150,16 @@ class ChannelTarget(Target):
         log.info("joining %s (id %s)", self.describe(), target_id)
         channel.move_in()
         return self._wait_for_move(mumble, target_id)
+
+    def send_text(self, mumble: MumbleClient, html: str) -> bool:
+        # Only users in this channel see it (not subchannels or linked channels).
+        try:
+            channel = resolve_channel(mumble, self.channel)
+        except ChannelNotFound as e:
+            log.warning("%s", e)
+            return False
+        channel.send_text_message(html)
+        return True
 
     def _wait_for_move(self, mumble: MumbleClient, target_id: int) -> bool:
         """Wait until the server confirms the move, so the beep goes to the right channel."""

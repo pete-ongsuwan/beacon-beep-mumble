@@ -6,14 +6,14 @@ import time
 
 import pytest
 
-from beacon import bot as bot_module, compat
+from beacon import __version__, bot as bot_module, compat
 from beacon.bot import BeaconBot, bitrate_limit_warning
 from beacon.exit_codes import EXIT_FAILURE, EXIT_OK
 from beacon.targets import ChannelNotFound, resolve_channel
 from beacon.config import parse_config
 from beacon.tone import make_beep
 
-from fake_mumble import FakeMumble, run_in_thread
+from fake_mumble import FakeChannel, FakeMumble, FakePermissionDenied, run_in_thread
 
 RAW = {
     "server": {"host": "localhost"},
@@ -473,3 +473,194 @@ def test_describe_tone():
     from beacon.config import RogerToneConfig, ToneConfig
     assert describe_tone(RogerToneConfig()) == "800/1200 Hz, 80/100 ms"
     assert describe_tone(ToneConfig(repeat=2)) == "1000/1000 Hz, 220/220 ms"
+
+
+# ---------------------------------------------------------------- startup chat message
+
+def chat_raw(announcement=None, **beacon):
+    raw = copy.deepcopy(RAW)
+    raw["beacon"].update({"interval": 10, **beacon})
+    if announcement is not None:
+        raw["chat"] = {"announcement": announcement}
+    return raw
+
+
+def started(rest):
+    return f"mumble-beacon {__version__} started: {rest}"
+
+
+@pytest.mark.parametrize("beacon, roger_on, expected", [
+    ({"interval": 60}, False, "Beacon every 60 s, Roger beep OFF"),
+    ({"interval": 90.5}, True, "Beacon every 90.5 s, Roger beep ON"),
+    ({"interval": 0}, True, "Beacon OFF, Roger beep ON"),
+])
+def test_startup_line(beacon, roger_on, expected):
+    from beacon.bot import startup_line
+    raw = roger_raw(beacon) if roger_on else chat_raw(**beacon)
+    assert startup_line(parse_config(raw), roger_on) == started(expected)
+
+
+def test_startup_message_after_start_delay(caplog):
+    caplog.set_level(logging.INFO)
+    bot, fake = make_bot(chat_raw(start_delay=0.6))
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+        time.sleep(0.3)
+        assert fake.texts == []                       # not before start_delay
+        assert wait_for(lambda: fake.texts, timeout=2)
+        assert fake.texts == [(7, started("Beacon every 10 s, Roger beep OFF"))]
+        assert wait_for(lambda: fake.sound_output.sent)  # the first beacon follows
+        assert "startup message sent to channel 'Beacon'" in caplog.text
+    finally:
+        stop_bot(bot, t)
+
+
+def test_startup_message_in_roger_only_mode():
+    bot, fake, t, _ = start_roger_bot(roger_raw())
+    try:
+        assert wait_for(lambda: fake.texts)
+        assert fake.texts == [(7, started("Beacon OFF, Roger beep ON"))]
+    finally:
+        stop_bot(bot, t)
+
+
+def test_announcement_follows_as_raw_html():
+    bot, fake = make_bot(chat_raw('<b>Net</b> on <a href="https://x">x</a> &amp; more'))
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.texts)
+        assert fake.texts[0][1] == (started("Beacon every 10 s, Roger beep OFF")
+                                    + '<br><b>Net</b> on <a href="https://x">x</a> &amp; more')
+    finally:
+        stop_bot(bot, t)
+
+
+def test_startup_message_once_per_run_not_after_reconnect():
+    bot, fake = make_bot(chat_raw(interval=1))
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.texts)
+        fake.reconnect()
+        assert wait_for(lambda: fake.sound_outputs[-1].sent)  # beeping again
+        assert len(fake.texts) == 1
+    finally:
+        stop_bot(bot, t)
+
+
+def test_startup_message_waits_for_a_reconnect_if_lost_before_it():
+    bot, fake = make_bot(chat_raw(start_delay=0.3))
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+        fake.lose_connection()
+        time.sleep(0.6)
+        assert fake.texts == []
+        fake.connect()
+        assert wait_for(lambda: fake.texts)
+        assert len(fake.texts) == 1
+    finally:
+        stop_bot(bot, t)
+
+
+def test_startup_message_waits_until_bot_is_in_its_channel(monkeypatch):
+    monkeypatch.setattr(bot_module, "ANNOUNCE_RETRY", 0.1)
+    bot, fake = make_bot(chat_raw())
+    fake.allow_move = False
+    bot.target.move_timeout = 0.1
+    t, _ = run_in_thread(bot)
+    try:
+        time.sleep(0.4)
+        assert fake.texts == []
+        fake.users.myself["channel_id"] = 7       # e.g. moved in by an admin
+        assert wait_for(lambda: fake.texts, timeout=2)
+        assert fake.texts[0][0] == 7
+    finally:
+        stop_bot(bot, t)
+
+
+def test_startup_message_waits_for_a_missing_channel(monkeypatch):
+    monkeypatch.setattr(bot_module, "ANNOUNCE_RETRY", 0.1)
+    bot, fake = make_bot(chat_raw(channels=["Later"]))
+    t, _ = run_in_thread(bot)
+    try:
+        time.sleep(0.3)
+        assert fake.texts == []
+        fake.channels[9] = FakeChannel(fake, 9, "Later", parent=0)
+        fake.channels[9].move_in()
+        assert wait_for(lambda: fake.texts, timeout=2)
+        assert fake.texts[0][0] == 9
+    finally:
+        stop_bot(bot, t)
+
+
+def test_too_long_announcement_sends_the_version_line_only(caplog):
+    bot, fake = make_bot(chat_raw("x" * 100))
+    fake.max_message_length = 80
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.texts)
+        assert fake.texts[0][1] == started("Beacon every 10 s, Roger beep OFF")
+        assert "longer than the server allows (80); [chat] announcement not sent" in caplog.text
+    finally:
+        stop_bot(bot, t)
+
+
+def test_announcement_with_image_uses_the_image_limit():
+    image = '<img src="data:image/png;base64,' + "A" * 200 + '">'
+    bot, fake = make_bot(chat_raw(image))
+    fake.max_message_length = 80
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.texts)
+        assert fake.texts[0][1].endswith(image)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_send_error_is_logged_and_bot_keeps_running(caplog):
+    bot, fake = make_bot(chat_raw(interval=1))
+    fake.text_error = RuntimeError("socket closed")
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: "could not send the startup message: socket closed"
+                        in caplog.text)
+        assert wait_for(lambda: len(fake.sound_output.sent) >= 2)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_no_startup_message_with_once():
+    bot, fake = make_bot()
+    assert bot.run(once=True) == EXIT_OK
+    assert fake.texts == []
+
+
+@pytest.mark.parametrize("denial, expected", [
+    (FakePermissionDenied(1, permission=0x200, channel_id=7),
+     "no 'Text message' permission in channel 'Beacon'"),
+    (FakePermissionDenied(1, permission=0x4, channel_id=42),
+     "no 'Enter' permission in channel 42"),
+    (FakePermissionDenied(1, permission=0x40000000), "no '0x40000000' permission"),
+    (FakePermissionDenied(4, reason="too long"), "TextTooLong (too long)"),
+])
+def test_permission_denied_is_a_warning(caplog, denial, expected):
+    bot, fake = make_bot(chat_raw())
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+        fake.deny(denial)
+        assert warnings_matching(caplog, "the server refused an action: " + expected)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_unreadable_permission_denied_does_not_raise(caplog):
+    bot, fake = make_bot(chat_raw())
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+        fake.deny(object())   # must not raise in the pymumble thread
+        assert warnings_matching(caplog, "details unreadable")
+    finally:
+        stop_bot(bot, t)

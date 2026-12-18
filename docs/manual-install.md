@@ -134,7 +134,7 @@ sudo nano /etc/systemd/system/mumble-beacon.service
 
 ```ini
 [Unit]
-Description=Mumble beacon beep bot
+Description=Mumble Bot for beacon and roger beep
 After=network-online.target
 Wants=network-online.target
 

@@ -6,6 +6,8 @@ beacon beep tone in a channel at a fixed interval.
 - All settings are in a TOML config file (server, channel, interval, tone, Opus bitrate).
 - Optional **roger beep**: a short beep after someone in the channel stops talking.
   The periodic beacon can be turned off for a roger-only bot.
+- At startup, the bot posts its version and settings in the channel chat, with an
+  optional announcement text (HTML).
 - Runs as a systemd service; one service instance per config file.
 - Reconnects automatically, applies the audio settings again and joins the
   channel again. If someone moves the bot, it moves back before the next beep.
@@ -28,7 +30,9 @@ the server allows. The log line `connected; Opus bitrate ...` shows the bitrate 
 - Python 3.11 or newer
 - libopus (`libopus0` on Debian/Ubuntu, `opus` on RHEL/AlmaLinux/Fedora)
 - On the Mumble server, the bot needs these permissions in the target channel:
-  **Enter** and **Speak**
+  **Enter**, **Speak** and **Text message** (for the startup chat message).
+  The bot logs a warning when the server refuses an action, e.g.
+  `the server refused an action: no 'Text message' permission in channel 'Beacon'`
 
 ## Install
 
@@ -103,11 +107,32 @@ Only `[server] host` is required. Every other key, and every section except
 | `audio` | `bitrate` | `40000` | Opus bitrate in bit/s (6000 - 510000, limited by the server) |
 | | `frames_per_packet_ms` | `20` | 10, 20, 40 or 60 |
 | | `codec_profile` | `audio` | Opus mode: `audio`, `voip`, `restricted_lowdelay` |
+| `chat` | `announcement` | `""` | Extra text (HTML allowed) after the version line of the startup chat message; `""` = none |
 | `logging` | `level` | `INFO` | `DEBUG` logs every beep |
 | | `pymumble_debug` | `false` | Very verbose protocol log |
 
 A channel name without `/` finds the first channel with this name anywhere on the
 server. If several channels have the same name, use the full path from the root.
+
+### Startup chat message
+
+`start_delay` seconds after the service starts, the bot posts one message in its
+channel's chat, which every user in that channel can see:
+
+```
+mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON
+```
+
+- `[chat] announcement` adds your own text on a new line of the same message.
+  It is sent as HTML, so `<b>`, `<a href="...">` and `<br>` (line break) work;
+  write `&lt;`, `&gt;` and `&amp;` for the characters `<`, `>` and `&`.
+- The message is sent once per service start, not after a reconnect. If the bot is
+  not in its channel at that moment, the message waits until it is.
+- If the message is longer than the server allows (`textmessagelength`, 5000 by
+  default; messages with an image use `imagemessagelength`), the bot logs a
+  warning and sends only the version line.
+- Only users in the bot's own channel see it (not subchannels or linked channels).
+- `--once` sends no chat message.
 
 ### Different tones per beep
 

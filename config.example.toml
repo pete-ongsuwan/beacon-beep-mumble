@@ -63,6 +63,15 @@ bitrate = 32000
 frames_per_packet_ms = 20    # audio per packet: 10, 20, 40 or 60 ms
 codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdelay"
 
+[chat]
+# start_delay seconds after the service starts, the bot posts one chat message in its
+# channel, e.g. "mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON".
+# It is not repeated after a reconnect. The bot needs the "Text message" permission.
+# announcement: extra text, added on a new line of that message. HTML is allowed
+# (<b>, <a href="...">, <br> for line breaks; plain line breaks are not shown).
+# "" = no extra text. For long text use a multi-line string: """ ... """
+announcement = ""
+
 [logging]
 level = "INFO"               # DEBUG shows every beep
 pymumble_debug = false       # very verbose protocol log from pymumble

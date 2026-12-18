@@ -7,12 +7,13 @@ Threads: pymumble runs its own (daemon) thread for the socket, the audio sending
 and the callbacks. The main thread runs BeaconBot._loop(), which only polls the
 connection state; it never blocks in pymumble while disconnected, so a stop
 request (SIGTERM) is handled within a second. Only the main thread sends audio
-(beacon and roger beep); the sound callback of the pymumble thread only records
-the time of each received packet.
+(beacon and roger beep) and the startup chat message; the sound callback of the
+pymumble thread only records the time of each received packet.
 """
 
 from __future__ import annotations
 
+import html
 import logging
 import threading
 import time
@@ -38,6 +39,7 @@ DISCONNECTED_POLL = 0.5          # main loop sleep while not connected
 REGISTER_CONFIRM_TIMEOUT = 5.0   # wait for the server to confirm a registration
 BEACON_WAIT_FOR_ROGER = 2.0      # a due beacon waits this long for a playing roger beep
 CHANNEL_CHECK_EVERY = 30.0       # roger-only mode: how often to check the bot's channel
+ANNOUNCE_RETRY = 1.0             # startup message: check again while the bot is not in its channel
 CALLBACK_POLL = 0.1              # connected, waiting for the CONNECTED callback to run
 READY_POLL = 0.2                 # --register: polling for login and registration
 SEND_POLL = 0.05                 # --once: polling the sound buffer
@@ -78,6 +80,8 @@ class BeaconBot:
         self._connection_ready = False               # set up for the current connection
         self._next_beep: float | None = None         # None: no beacon scheduled
         self._next_channel_check = 0.0               # roger-only mode
+        self._announce_pending = False               # startup chat message not sent yet
+        self._announce_at: float | None = None       # when to send it (None: not scheduled)
         self._disconnected_since: float | None = None
         self._last_not_connected_warning = 0.0
 
@@ -91,13 +95,14 @@ class BeaconBot:
         """Connect and run until stop() is called; always disconnects before returning.
 
         once=True: send one beep after connecting, wait until it is sent, then return.
-        The roger beep is not active with once=True.
+        The roger beep and the startup chat message are not active with once=True.
 
         Returns EXIT_OK after stop() or a successful --once beep, and EXIT_FAILURE
         when the pymumble thread dies (e.g. login rejected), or with once=True when
         no connection is made within CONNECT_TIMEOUT or the beep cannot be sent.
         """
         self._beacon_on = once or self.cfg.beacon_enabled()
+        self._announce_pending = not once  # once per run, not after each reconnect
         if self.cfg.roger.enabled and not once:
             self.roger = RogerMonitor(self.cfg.roger.hang_time,
                                       self.cfg.roger.min_transmission,
@@ -138,6 +143,7 @@ class BeaconBot:
             m.set_receive_sound(False)  # no Opus decoding of other users' audio
         m.callbacks.set_callback(compat.CLBK_CONNECTED, self._on_connected)
         m.callbacks.set_callback(compat.CLBK_DISCONNECTED, self._on_disconnected)
+        m.callbacks.set_callback(compat.CLBK_PERMISSION_DENIED, self._on_permission_denied)
         m.daemon = True  # do not keep the process alive after the main thread ends
         m.start()
         self.mumble = m
@@ -160,6 +166,14 @@ class BeaconBot:
         if not self.stop_event.is_set():
             log.warning("disconnected from the server; reconnecting every %.0f s",
                         self.cfg.server.reconnect_delay)
+
+    # `denial` is a pymumble_pb2.PermissionDenied message.
+    def _on_permission_denied(self, denial: Any) -> None:  # pymumble thread
+        """pymumble only logs a refused action at debug level; make it a warning."""
+        try:
+            log.warning("the server refused an action: %s", describe_denial(self.mumble, denial))
+        except Exception:  # an error here must not end the pymumble thread
+            log.warning("the server refused an action (details unreadable)")
 
     # `chunk` is a pymumble SoundChunk (.pcm, .duration, .target); Any because
     # pymumble cannot be imported for type hints (see compat.MumbleClient).
@@ -285,6 +299,7 @@ class BeaconBot:
 
             self._roger_if_due()
             self._return_to_channel_if_due()
+            self._announce_if_due()
             exit_code = self._beep_if_due(once)
             if exit_code is not None:
                 return exit_code
@@ -328,6 +343,8 @@ class BeaconBot:
             now = time.monotonic()
             self._next_beep = now + self.cfg.beacon.start_delay if self._beacon_on else None
             self._next_channel_check = now + CHANNEL_CHECK_EVERY
+            if self._announce_pending:  # a reconnect before it was sent: start again
+                self._announce_at = now + self.cfg.beacon.start_delay
         return self._connection_ready
 
     def _return_to_channel_if_due(self) -> None:
@@ -340,6 +357,34 @@ class BeaconBot:
         self._next_channel_check = now + CHANNEL_CHECK_EVERY
         if not self.target.is_ready(self.mumble):
             self.target.prepare(self.mumble)  # logs why if it cannot
+
+    def _announce_if_due(self) -> None:
+        """Send the startup chat message once, when the bot is in its channel."""
+        if self._announce_at is None:
+            return
+        now = time.monotonic()
+        if now < self._announce_at:
+            return
+        if not self.target.is_ready(self.mumble):  # e.g. the channel does not exist yet
+            self._announce_at = now + ANNOUNCE_RETRY
+            return
+        self._announce_pending = False
+        self._announce_at = None
+        first_line = html.escape(startup_line(self.cfg, self.roger is not None))
+        message = first_line
+        if self.cfg.chat.announcement:
+            message = f"{first_line}<br>{self.cfg.chat.announcement}"
+            limit = text_limit(self.mumble, message)
+            if limit and len(message) > limit:
+                log.warning("the startup message (%d characters) is longer than the "
+                            "server allows (%d); [chat] announcement not sent",
+                            len(message), limit)
+                message = first_line
+        try:
+            if self.target.send_text(self.mumble, message):
+                log.info("startup message sent to %s", self.target.describe())
+        except Exception as e:  # pymumble error; the bot keeps running
+            log.warning("could not send the startup message: %s", e)
 
     def _roger_if_due(self) -> None:
         """Send the roger beep when a long enough transmission has ended."""
@@ -399,10 +444,11 @@ class BeaconBot:
         # While listening, check often: the roger beep must follow the end of a
         # transmission quickly, and no callback wakes the main loop.
         longest = ROGER_POLL if self.roger is not None else MAX_SLEEP
-        if self._next_beep is None:
+        due = [t for t in (self._next_beep, self._announce_at) if t is not None]
+        if not due:
             self.stop_event.wait(longest)
             return
-        remaining = self._next_beep - time.monotonic()
+        remaining = min(due) - time.monotonic()
         if remaining <= 0:  # due, but waiting for a roger beep to finish
             remaining = ROGER_POLL
         self.stop_event.wait(min(remaining, longest))
@@ -458,6 +504,42 @@ class BeaconBot:
     def _registered_user_id(self) -> int | None:
         """The server's user id of the bot, or None if the bot is not registered."""
         return self.mumble.users.myself.get("user_id")
+
+
+def startup_line(cfg: Config, roger_on: bool) -> str:
+    """First line of the startup chat message (plain text), e.g.
+    "mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON"."""
+    beacon = (f"Beacon every {cfg.beacon.interval:g} s" if cfg.beacon_enabled()
+              else "Beacon OFF")
+    return f"mumble-beacon {__version__} started: {beacon}, Roger beep {'ON' if roger_on else 'OFF'}"
+
+
+def text_limit(mumble: MumbleClient, message: str) -> int:
+    """The server's length limit for this chat message (0 = no limit).
+
+    Same rule as pymumble's send_text_message(): a message with an image has
+    the (larger) image limit instead of the text limit.
+    """
+    if "<img" in message and "src" in message:
+        return mumble.get_max_image_length()
+    return mumble.get_max_message_length()
+
+
+def describe_denial(mumble: MumbleClient, denial: Any) -> str:
+    """Readable text for a PermissionDenied message, e.g.
+    "no 'Text message' permission in channel 'Beacon'"."""
+    kind = mumble.denial_type(denial.type)
+    if kind == compat.DENY_TYPE_PERMISSION:
+        name = compat.PERMISSION_NAMES.get(denial.permission, f"0x{denial.permission:x}")
+        text = f"no {name!r} permission"
+    else:
+        text = kind
+    if denial.HasField("channel_id"):
+        channel = mumble.channels.get(denial.channel_id)
+        text += f" in channel {channel['name'] if channel is not None else denial.channel_id!r}"
+    if denial.reason:
+        text += f" ({denial.reason})"
+    return text
 
 
 def describe_tone(tone: ToneConfig) -> str:

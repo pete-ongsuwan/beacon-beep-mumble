@@ -105,6 +105,12 @@ class AudioConfig:
 
 
 @dataclass
+class ChatConfig:
+    # Extra text (HTML) after the version line of the startup chat message; "" = none.
+    announcement: str = ""
+
+
+@dataclass
 class LoggingConfig:
     level: str = "INFO"
     pymumble_debug: bool = False
@@ -120,6 +126,7 @@ class Config:
     roger: RogerConfig = field(default_factory=RogerConfig)
     roger_tone: RogerToneConfig = field(default_factory=RogerToneConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
+    chat: ChatConfig = field(default_factory=ChatConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     def beacon_enabled(self) -> bool:
@@ -148,6 +155,7 @@ _SECTIONS: dict[str, type] = {
     "roger": RogerConfig,
     "roger_tone": RogerToneConfig,
     "audio": AudioConfig,
+    "chat": ChatConfig,
     "logging": LoggingConfig,
 }
 _REQUIRED_SECTIONS = ("server",)  # the others may be left out: all their keys have defaults
@@ -261,6 +269,7 @@ def _check_types(obj: Any, section: str) -> None:
 
 def _normalize(cfg: Config) -> None:
     cfg.logging.level = cfg.logging.level.upper()
+    cfg.chat.announcement = cfg.chat.announcement.strip()
 
 
 # --------------------------------------------------------------------------- validation

@@ -38,6 +38,7 @@ def test_defaults():
     assert cfg.roger.skip_beacon is True
     assert cfg.roger.link_channel is True
     assert cfg.roger.voice_level_db == -40.0
+    assert cfg.chat.announcement == ""
     tone = cfg.roger_tone                       # two-tone default
     assert (tone.frequency, tone.duration) == ([800.0, 1200.0], [0.08, 0.1])
     assert (tone.volume, tone.fade_ms, tone.repeat, tone.gap) == (0.5, 5.0, 2, 0.04)
@@ -102,6 +103,11 @@ def test_int_is_accepted_for_float_and_converted():
     assert isinstance(cfg.beacon.interval, float)
 
 
+def test_chat_announcement_is_stripped_and_kept_as_html():
+    cfg = parse_config(with_values("chat", announcement="  <b>Net</b> &amp; more\n"))
+    assert cfg.chat.announcement == "<b>Net</b> &amp; more"
+
+
 def test_log_level_is_case_insensitive():
     assert parse_config(with_values("logging", level="debug")).logging.level == "DEBUG"
 
@@ -152,6 +158,8 @@ def test_log_level_is_case_insensitive():
     (with_values("audio", frames_per_packet_ms=30), "frames_per_packet_ms"),
     (with_values("audio", codec_profile="music"), "codec_profile"),
     (with_values("logging", level="LOUD"), "level must be"),
+    (with_values("chat", announcement=1), "announcement must be of type str"),
+    (with_values("chat", announce="x"), "[chat] unknown key"),
 ])
 def test_invalid(raw, message):
     with pytest.raises(ConfigError) as e:

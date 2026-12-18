@@ -52,6 +52,11 @@ class FakeChannel(dict):
         if self.mumble.allow_move:
             self.mumble.users.myself["channel_id"] = self["channel_id"]
 
+    def send_text_message(self, message):
+        if self.mumble.text_error is not None:
+            raise self.mumble.text_error
+        self.mumble.texts.append((self["channel_id"], message))
+
 
 class FakeChannels(dict):
     def find_by_name(self, name):
@@ -98,6 +103,25 @@ class FakeSoundChunk:
         self.pcm = pcm_at_level(level_db, duration)
 
 
+class FakePermissionDenied:
+    """Like pymumble_pb2.PermissionDenied (optional fields, HasField())."""
+
+    def __init__(self, type, permission=0, channel_id=None, reason=""):
+        self.type = type
+        self.permission = permission
+        self.channel_id = 0 if channel_id is None else channel_id
+        self.reason = reason
+        self._has_channel = channel_id is not None
+
+    def HasField(self, name):
+        if name != "channel_id":
+            raise ValueError(name)
+        return self._has_channel
+
+
+DENY_TYPES = ["Text", "Permission", "SuperUser", "ChannelName", "TextTooLong"]
+
+
 class FakeMumble:
     def __init__(self, server_max_bandwidth=558000, connect_on_start=True):
         self.connect_on_start = connect_on_start  # False: server never answers
@@ -111,6 +135,10 @@ class FakeMumble:
         self.application = self.codec_profile = None
         self.receive_sound = None
         self.sound_callback_set_first = None  # was the sound callback set before receive on?
+        self.texts: list[tuple[int, str]] = []  # (channel id, message) of sent chat messages
+        self.text_error: Exception | None = None  # raised by send_text_message when set
+        self.max_message_length = 5000  # pymumble's defaults until the server sends its own
+        self.max_image_length = 131072
         self._new_connection_state()
 
     def _new_connection_state(self):
@@ -141,6 +169,15 @@ class FakeMumble:
         if self.server_max_bandwidth is not None and bandwidth > self.server_max_bandwidth:
             bandwidth = self.server_max_bandwidth
         self.sound_output.set_bandwidth(bandwidth)
+
+    def get_max_message_length(self):
+        return self.max_message_length
+
+    def get_max_image_length(self):
+        return self.max_image_length
+
+    def denial_type(self, n):
+        return DENY_TYPES[n]
 
     def start(self):
         if self.connect_on_start:
@@ -173,6 +210,10 @@ class FakeMumble:
         """Disconnect without reconnecting (like a server that is down)."""
         self.disconnect()
         self._new_connection_state()
+
+    def deny(self, denial):
+        """The server refuses an action (sends PermissionDenied)."""
+        self.callbacks[compat.CLBK_PERMISSION_DENIED](denial)
 
     def add_user(self, session, name, channel_id):
         self.users[session] = {"session": session, "name": name, "channel_id": channel_id}

@@ -25,6 +25,18 @@ CONN_STATE_CONNECTED = 2
 CLBK_CONNECTED = "connected"
 CLBK_DISCONNECTED = "disconnected"
 CLBK_SOUND_RECEIVED = "sound_received"
+CLBK_PERMISSION_DENIED = "permission_denied"
+
+# PermissionDenied.type "Permission": the `permission` field is one ACL bit.
+# Names as shown in the Mumble ACL editor; only the ones the bot can need.
+DENY_TYPE_PERMISSION = "Permission"
+PERMISSION_NAMES = {
+    0x4: "Enter",
+    0x8: "Speak",
+    0x100: "Whisper",
+    0x200: "Text message",
+    0x80000: "Register self",
+}
 
 # Target of received audio (header bits of a Mumble voice packet, as sent by the
 # server): 0 = normal speech, 1 = whisper to a channel, 2 = whisper to a user,
