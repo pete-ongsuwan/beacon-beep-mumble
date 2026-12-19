@@ -132,6 +132,7 @@ mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON
 - `[chat] announcement` adds your own text on a new line of the same message.
   It is sent as HTML, so `<b>`, `<a href="...">` and `<br>` (line break) work;
   write `&lt;`, `&gt;` and `&amp;` for the characters `<`, `>` and `&`.
+  See the example below.
 - The message is sent once per service start, not after a reconnect. If the bot is
   not in its channel at that moment, the message waits until it is.
 - If the message is longer than the server allows (`textmessagelength`, 5000 by
@@ -139,6 +140,25 @@ mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON
   warning and sends only the version line.
 - Only users in the bot's own channel see it (not subchannels or linked channels).
 - `--once` sends no chat message.
+
+Example of an announcement with several lines:
+
+```toml
+[chat]
+announcement = """
+<b>Welcome to the PUBLIC channel</b><br>
+Weekly net: every Saturday at 20:00<br>
+Rules &amp; info: <a href="https://example.com">example.com</a><br>
+Type /help to see the bot commands
+"""
+```
+
+- Only `<br>` starts a new line in the chat; the line breaks in the config file do not.
+  Use `<br><br>` for an empty line.
+- Inside `"""`, write `\\` for one backslash.
+- The Mumble server needs `allowhtml=true` in its config (the default). With
+  `allowhtml=false`, it removes HTML from chat messages, so line breaks, also those in
+  the `/help` reply, can be lost.
 
 ### Beacon at fixed minutes (clock mode)
 

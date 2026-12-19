@@ -75,7 +75,14 @@ codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdela
 # It is not repeated after a reconnect. The bot needs the "Text message" permission.
 # announcement: extra text, added on a new line of that message. HTML is allowed
 # (<b>, <a href="...">, <br> for line breaks; plain line breaks are not shown).
-# "" = no extra text. For long text use a multi-line string: """ ... """
+# "" = no extra text. The Mumble server needs allowhtml=true (its default).
+# Example with several lines (remove the "# " and the line announcement = "" below):
+# announcement = """
+# <b>Welcome to the PUBLIC channel</b><br>
+# Weekly net: every Saturday at 20:00<br>
+# Rules &amp; info: <a href="https://example.com">example.com</a><br>
+# Type /help to see the bot commands
+# """
 announcement = ""
 command_enabled = false      # true = answer chat commands: /date, /help, /status, /version
                              # (/date and /status use [beacon] time_zone)
