@@ -60,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mumble-beacon",
-        description="Play a beacon beep in a Mumble channel at a fixed interval.")
+        description="Play a beacon beep in a Mumble channel at a fixed interval "
+                    "or at fixed minutes of every hour.")
     parser.add_argument("-c", "--config", default=DEFAULT_CONFIG,
                         help=f"path to the TOML config file (default: {DEFAULT_CONFIG})")
     mode = parser.add_mutually_exclusive_group()

@@ -6,6 +6,7 @@
    (Mumble servers mostly use self-signed certificates), optional client certificate.
 2. The reconnect delay is a module constant in pymumble; we make it configurable.
 3. The bitrate math that matches pymumble's bandwidth handling.
+4. Sending a chat message without blocking.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ CONN_STATE_CONNECTED = 2
 CLBK_CONNECTED = "connected"
 CLBK_DISCONNECTED = "disconnected"
 CLBK_SOUND_RECEIVED = "sound_received"
+CLBK_TEXT_RECEIVED = "text_received"
 CLBK_PERMISSION_DENIED = "permission_denied"
 
 # PermissionDenied.type "Permission": the `permission` field is one ACL bit.
@@ -80,6 +82,23 @@ def patch_pymumble(reconnect_delay: float) -> None:
 
     pm.ssl = _ssl_shim
     pm.PYMUMBLE_CONNECTION_RETRY_INTERVAL = reconnect_delay
+
+
+def send_text(mumble: MumbleClient, text: str, *, channel_id: int | None = None,
+              session: int | None = None) -> None:
+    """Queue a chat message to a channel, or a private one to a user (by session id).
+
+    Never blocks. pymumble's own send_text_message() waits until its thread has sent
+    the message, which can be forever when the connection is lost at that moment.
+    """
+    from pymumble_py3 import messages  # lazy: importing it needs libopus
+
+    if session is not None:
+        cmd = messages.TextPrivateMessage(session, text)
+    else:
+        cmd = messages.TextMessage(mumble.users.myself_session, channel_id, text)
+    # Not execute_command(): it waits for the connection, even with blocking=False.
+    mumble.commands.new_cmd(cmd)
 
 
 def opus_overhead_bps(packet_ms: int) -> int:

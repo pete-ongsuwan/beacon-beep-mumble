@@ -19,9 +19,9 @@ fi
 echo "==> Installing system packages"
 if command -v apt-get >/dev/null; then
     apt-get update -q
-    apt-get install -y -q python3 python3-venv libopus0
+    apt-get install -y -q python3 python3-venv libopus0 tzdata
 elif command -v dnf >/dev/null; then
-    dnf install -y -q python3 opus
+    dnf install -y -q python3 opus tzdata
 else
     echo "Unknown package manager: install Python 3.11+ (with venv) and libopus yourself." >&2
 fi

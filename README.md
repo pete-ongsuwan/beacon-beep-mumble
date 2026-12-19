@@ -1,13 +1,14 @@
 # mumble-beacon
 
 A small Linux service that connects to a Mumble server as a bot user and plays a
-beacon beep tone in a channel at a fixed interval.
+beacon beep tone in a channel at a fixed interval or at fixed minutes of every hour.
 
 - All settings are in a TOML config file (server, channel, interval, tone, Opus bitrate).
 - Optional **roger beep**: a short beep after someone in the channel stops talking.
   The periodic beacon can be turned off for a roger-only bot.
 - At startup, the bot posts its version and settings in the channel chat, with an
   optional announcement text (HTML).
+- Optional **chat commands**: the bot answers `/version`, `/date`, `/status` and `/help`.
 - Runs as a systemd service; one service instance per config file.
 - Reconnects automatically, applies the audio settings again and joins the
   channel again. If someone moves the bot, it moves back before the next beep.
@@ -29,8 +30,10 @@ the server allows. The log line `connected; Opus bitrate ...` shows the bitrate 
 - Linux with systemd
 - Python 3.11 or newer
 - libopus (`libopus0` on Debian/Ubuntu, `opus` on RHEL/AlmaLinux/Fedora)
+- tzdata (usually installed already), only for `[beacon] time_zone` names other than `"UTC"`
 - On the Mumble server, the bot needs these permissions in the target channel:
-  **Enter**, **Speak** and **Text message** (for the startup chat message).
+  **Enter**, **Speak** and **Text message** (for the startup chat message
+  and chat commands).
   The bot logs a warning when the server refuses an action, e.g.
   `the server refused an action: no 'Text message' permission in channel 'Beacon'`
 
@@ -45,7 +48,7 @@ sudo PYTHON=python3.11 ./install.sh
 ```
 
 The installer:
-1. installs Python and libopus with apt or dnf,
+1. installs Python, libopus and tzdata with apt or dnf,
 2. creates the system user `mumblebot`,
 3. installs the bot in a virtual environment in `/opt/mumble-beacon`,
 4. creates `/etc/mumble-beacon/default.toml` from the example (an existing file is kept),
@@ -89,8 +92,10 @@ Only `[server] host` is required. Every other key, and every section except
 | | `tokens` | `[]` | Access tokens |
 | | `reconnect_delay` | `10` | Seconds between reconnect attempts |
 | `beacon` | `channels` | `["/"]` | List with one channel: `"/"` (root), a name (`"Beacon"`) or a path (`"Ops/Radio/Beacon"`) |
-| | `interval` | `60` | Seconds from one beep to the next; `0` = no periodic beacon (needs `[roger] enabled`) |
-| | `start_delay` | `5` | Seconds after joining before the first beep |
+| | `interval` | `60` | Seconds from one beep to the next; `0` = no periodic beacon (needs `[roger] enabled`). Not used with `clock_mode` |
+| | `start_delay` | `5` | Seconds after joining before the first beep and the startup chat message. With `clock_mode`, only for the message |
+| | `clock_mode` | `false` | `false` = beep every `interval` seconds; a list of minutes = beep at these minutes of every hour (see below) |
+| | `time_zone` | `"UTC"` | IANA time zone name for `clock_mode` and for the times in chat replies, e.g. `"Asia/Bangkok"` |
 | `tone` | `frequency` | `1000` | Hz: a number, or a list with one value per beep (see below) |
 | | `duration` | `0.22` | Seconds per beep: a number, or a list with one value per beep |
 | | `volume` | `0.4` | 0.0 - 1.0 |
@@ -108,6 +113,7 @@ Only `[server] host` is required. Every other key, and every section except
 | | `frames_per_packet_ms` | `20` | 10, 20, 40 or 60 |
 | | `codec_profile` | `audio` | Opus mode: `audio`, `voip`, `restricted_lowdelay` |
 | `chat` | `announcement` | `""` | Extra text (HTML allowed) after the version line of the startup chat message; `""` = none |
+| | `command_enabled` | `false` | Answer chat commands (see [Chat commands](#chat-commands)) |
 | `logging` | `level` | `INFO` | `DEBUG` logs every beep |
 | | `pymumble_debug` | `false` | Very verbose protocol log |
 
@@ -120,7 +126,7 @@ server. If several channels have the same name, use the full path from the root.
 channel's chat, which every user in that channel can see:
 
 ```
-mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON
+mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON
 ```
 
 - `[chat] announcement` adds your own text on a new line of the same message.
@@ -133,6 +139,31 @@ mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON
   warning and sends only the version line.
 - Only users in the bot's own channel see it (not subchannels or linked channels).
 - `--once` sends no chat message.
+
+### Beacon at fixed minutes (clock mode)
+
+Set `[beacon] clock_mode` to a list of minutes to beep by the clock instead of every
+`interval` seconds:
+
+```toml
+clock_mode = [0, 10, 20, 30, 40, 50]   # every 10 minutes, starting at the full hour
+time_zone = "Asia/Bangkok"
+```
+
+- `[0]` beeps at every full hour. `interval` is not used (the beacon is also on
+  with `interval = 0`), and `start_delay` only for the startup chat message.
+- Minutes are whole numbers. They are taken modulo 60 (`75` is `15`), then sorted, and
+  duplicates are removed. An empty list or another value is a config error.
+- After a start or reconnect, the bot waits for the next minute in the list. It does not
+  make up for missed beeps.
+- The whole beep must be shorter than the shortest time between two minutes in the list.
+- `time_zone` only changes the time of the beep in zones that are not a whole number of
+  hours from UTC, e.g. `"Asia/Kolkata"` (+5:30). It is also used for the beacon
+  time in the log and for the times in chat replies. An unknown name is a config error.
+  Names other than `"UTC"` need the system package `tzdata`.
+- The beep is as exact as the system clock, so keep it synchronized (NTP).
+- With `[roger] skip_beacon = true`, a beacon skipped because someone is talking is not
+  sent until the next minute in the list: with `[0]`, that is an hour later.
 
 ### Different tones per beep
 
@@ -177,13 +208,38 @@ talking, it sends the `[roger_tone]` beep in the same channel.
 - **Beacon while someone talks:** with `skip_beacon = true` that beacon is skipped
   (log: `channel is busy; beacon skipped`) and the next one plays at its normal
   time. If a roger beep is playing when a beacon is due, the beacon follows it.
-- **Roger only:** set `[beacon] interval = 0`. The bot joins the channel and only
-  sends roger beeps. If someone moves it to another channel, it skips roger beeps
-  there and moves back within 30 seconds. A missing channel is logged every 30 seconds.
+- **Roger only:** set `[beacon] interval = 0` (and leave `clock_mode = false`).
+  The bot joins the channel and only sends roger beeps. A missing channel is logged
+  every 30 seconds.
+- **Moved to another channel:** the bot skips roger beeps there. It moves back before the
+  next beacon; in roger-only mode and clock mode within 30 seconds.
 - **Permissions:** the bot needs **Speak** in the channel, and it must not be
   deafened. Listening costs some CPU, because pymumble decodes every received
   voice packet.
-- `--once` does not listen; it only sends one beacon beep (also with `interval = 0`).
+- `--once` does not listen; it only sends one beacon beep (also with `interval = 0`, and
+  without waiting for a `clock_mode` minute).
+
+## Chat commands
+
+With `[chat] command_enabled = true`, the bot answers these chat messages:
+
+| Command | Reply |
+|---|---|
+| `/date` | Date and time, e.g. `2026-12-19 14:05:09 +07` |
+| `/help` | List of commands, one per line |
+| `/status` | Time of the next beacon, how long the bot has been running and connected |
+| `/version` | Version of the bot, e.g. `mumble-beacon 0.3.0` |
+
+- Upper and lower case are the same (`/Version`, `/VERSION`). The message must contain
+  only the command. Other messages and unknown commands are ignored.
+- A command in the bot's channel is answered in the channel, a private message to the
+  bot is answered privately. The reply comes about 1 second later.
+- Everybody who can write to the bot can use the commands. The bot sends at most one
+  reply per second, and drops commands while 5 are waiting.
+- Times use `[beacon] time_zone`.
+- `--once` does not answer commands.
+- The bot needs the **Text message** permission in its channel. Without it, the server
+  refuses the reply and the bot logs a warning.
 
 ## Several bots / several servers
 
@@ -276,7 +332,7 @@ channel as soon as it exists. It does not beep in another channel.
 | File | Contents |
 |---|---|
 | [requirements.txt](requirements.txt) | Exact versions needed to run the bot (install.sh uses it) |
-| [requirements-dev.txt](requirements-dev.txt) | The above plus pytest |
+| [requirements-dev.txt](requirements-dev.txt) | The above plus pytest and tzdata (time zone names on Windows) |
 | [pyproject.toml](pyproject.toml) | Package definition: Python 3.11+, the direct dependency `pymumble` (pip installs the rest with it), and the `mumble-beacon` command |
 
 If you change the `pymumble` version in `requirements.txt`, change it in `pyproject.toml` too.

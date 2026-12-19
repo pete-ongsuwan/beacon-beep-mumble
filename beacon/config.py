@@ -1,7 +1,8 @@
 """Load and validate the TOML config file.
 
 Flow: TOML -> one dataclass per section (_build, with type checks)
-      -> _normalize (e.g. log level to upper case) -> _validate (value ranges).
+      -> _normalize (e.g. log level to upper case, clock minutes to 0-59)
+      -> _validate (value ranges).
 """
 
 from __future__ import annotations
@@ -10,8 +11,9 @@ import ssl
 import tomllib
 from dataclasses import MISSING, asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Literal, TypeVar
 
+from .schedule import load_time_zone, shortest_gap
 from .tone import per_beep
 
 # Version 1 sends to one channel only. When WhisperTarget is added
@@ -46,6 +48,14 @@ class BeaconConfig:
     channels: list[str] = field(default_factory=lambda: ["/"])  # root channel
     interval: float = 60.0
     start_delay: float = 5.0
+    # False: beep every `interval` seconds. A list: beep at these minutes of every
+    # hour instead (0-59, sorted and unique after _normalize()).
+    clock_mode: Literal[False] | list[int] = False
+    time_zone: str = "UTC"  # IANA name, for clock_mode
+
+    def shortest_gap(self) -> float:
+        """Shortest time in seconds between two beacons; 0 without a periodic beacon."""
+        return shortest_gap(self.clock_mode) if self.clock_mode else self.interval
 
 
 @dataclass
@@ -108,6 +118,7 @@ class AudioConfig:
 class ChatConfig:
     # Extra text (HTML) after the version line of the startup chat message; "" = none.
     announcement: str = ""
+    command_enabled: bool = False  # answer chat commands, see chat.py
 
 
 @dataclass
@@ -130,8 +141,8 @@ class Config:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     def beacon_enabled(self) -> bool:
-        """False in roger-only mode ([beacon] interval = 0)."""
-        return self.beacon.interval > 0
+        """False in roger-only mode ([beacon] interval = 0 and no clock_mode)."""
+        return bool(self.beacon.clock_mode) or self.beacon.interval > 0
 
     def to_dict(self, hide_secrets: bool = True) -> dict[str, Any]:
         """Plain dict of all sections (for --check-config).
@@ -166,6 +177,10 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _is_int(value: Any) -> bool:
+    return _is_number(value) and isinstance(value, int)
+
+
 def _is_list_of(item_check: Callable[[Any], bool]) -> Callable[[Any], bool]:
     return lambda value: isinstance(value, list) and all(item_check(v) for v in value)
 
@@ -179,14 +194,19 @@ def _is_str(value: Any) -> bool:
 # "float" also accepts TOML integers (converted in _check_types()).
 _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
     "str": _is_str,
-    "int": lambda value: _is_number(value) and isinstance(value, int),
+    "int": _is_int,
     "float": _is_number,
     "bool": lambda value: isinstance(value, bool),
     "list[str]": _is_list_of(_is_str),
     "list[float]": _is_list_of(_is_number),
+    "Literal[False] | list[int]":
+        lambda value: value is False or _is_list_of(_is_int)(value),
 }
 # Wording of type errors where the annotation alone is not clear for a config file
-_TYPE_NAMES = {"list[float]": "a number or a list of numbers"}
+_TYPE_NAMES = {
+    "list[float]": "a number or a list of numbers",
+    "Literal[False] | list[int]": "false or a list of whole numbers",
+}
 
 
 # --------------------------------------------------------------------------- loading
@@ -270,6 +290,8 @@ def _check_types(obj: Any, section: str) -> None:
 def _normalize(cfg: Config) -> None:
     cfg.logging.level = cfg.logging.level.upper()
     cfg.chat.announcement = cfg.chat.announcement.strip()
+    if cfg.beacon.clock_mode:
+        cfg.beacon.clock_mode = sorted({minute % 60 for minute in cfg.beacon.clock_mode})
 
 
 # --------------------------------------------------------------------------- validation
@@ -282,7 +304,7 @@ def _require(condition: bool, message: str) -> None:
 def _validate(cfg: Config) -> None:
     _validate_server(cfg.server)
     _validate_beacon(cfg.beacon)
-    _validate_tone(cfg.tone, cfg.beacon.interval)
+    _validate_tone(cfg.tone, cfg.beacon)
     _validate_roger(cfg.roger, cfg.beacon_enabled())
     _validate_roger_tone(cfg.roger_tone)
     _validate_audio(cfg.audio)
@@ -328,6 +350,13 @@ def _validate_beacon(beacon: BeaconConfig) -> None:
     _require(beacon.interval == 0 or beacon.interval >= 1,
              "[beacon] interval must be 0 (no periodic beacon) or >= 1 second")
     _require(beacon.start_delay >= 0, "[beacon] start_delay must be >= 0")
+    _require(beacon.clock_mode != [],
+             "[beacon] clock_mode must have at least one minute (or be false)")
+    try:
+        load_time_zone(beacon.time_zone)
+    except ValueError as e:
+        raise ConfigError(f"[beacon] time_zone: {e}. Use an IANA name such as "
+                          f"\"Asia/Bangkok\" (the system needs the tzdata package)") from None
 
 
 def _validate_tone_values(tone: ToneConfig, section: str) -> None:
@@ -353,12 +382,14 @@ def _validate_per_beep_count(values: list[float], repeat: int, section: str, key
              f"least {repeat} (or give one value for all beeps)")
 
 
-def _validate_tone(tone: ToneConfig, interval: float) -> None:
+def _validate_tone(tone: ToneConfig, beacon: BeaconConfig) -> None:
     _validate_tone_values(tone, "tone")
-    if interval > 0:  # interval 0: no periodic beacon (only --once plays this tone)
-        _require(tone.total_length() < interval,
-                 f"[tone] the beep ({tone.total_length():.2f} s) must be shorter than "
-                 f"[beacon] interval")
+    gap = beacon.shortest_gap()
+    if gap > 0:  # 0: no periodic beacon (only --once plays this tone)
+        limit = (f"the shortest time between [beacon] clock_mode minutes ({gap:.0f} s)"
+                 if beacon.clock_mode else "[beacon] interval")
+        _require(tone.total_length() < gap,
+                 f"[tone] the beep ({tone.total_length():.2f} s) must be shorter than {limit}")
 
 
 def _validate_roger(roger: RogerConfig, beacon_enabled: bool) -> None:

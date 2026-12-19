@@ -24,13 +24,14 @@ Placeholders used below (replace them with your own values):
 - The Opus library (pip cannot install it):
 
   ```bash
-  sudo dnf install opus        # RHEL / Rocky / AlmaLinux / Fedora
-  sudo apt install libopus0    # Debian / Ubuntu
+  sudo dnf install opus tzdata       # RHEL / Rocky / AlmaLinux / Fedora
+  sudo apt install libopus0 tzdata   # Debian / Ubuntu
   ```
 
 - On the Mumble server: the bot needs the **Enter**, **Speak** and **Text message**
-  permissions in the target channel (Text message: for the startup chat message). Ask the server admin for the server's `bandwidth` setting if you
-  want to choose the bitrate (see step 4).
+  permissions in the target channel (Text message: for the startup chat message and chat
+  commands). Ask the server admin for the server's `bandwidth` setting if you want to
+  choose the bitrate (see step 4).
 
 ## 2. Clone and install
 
@@ -280,6 +281,9 @@ sudo systemctl restart mumble-beacon
 The first beep comes `start_delay` seconds after the bot joins the channel, then every
 `interval` seconds. `interval` must be longer than the whole beep (the durations of
 all `repeat` beeps + (`repeat` − 1) × `gap`).
+
+With `clock_mode` set to a list of minutes, the bot beeps at these minutes of every hour
+instead. The log shows `next beacon at HH:MM` after each connection.
 
 ### Update
 

@@ -30,11 +30,14 @@ def test_defaults():
     assert cfg.server.username == "BeaconBot"
     assert cfg.beacon.interval == 60.0
     assert cfg.beacon.start_delay == 5.0
+    assert cfg.beacon.clock_mode is False
+    assert cfg.beacon.time_zone == "UTC"
     assert cfg.tone.frequency == [1000.0]
     assert cfg.tone.duration == [0.22]
     assert cfg.audio.frames_per_packet_ms == 20
     assert cfg.logging.level == "INFO"
     assert cfg.roger.enabled is False
+    assert cfg.chat.command_enabled is False
     assert cfg.roger.skip_beacon is True
     assert cfg.roger.link_channel is True
     assert cfg.roger.voice_level_db == -40.0
@@ -98,6 +101,27 @@ def test_roger_only_mode():
     assert not cfg.beacon_enabled()
 
 
+@pytest.mark.parametrize("value, expected", [
+    (False, False),
+    ([0], [0]),
+    ([50, 0, 10, 0], [0, 10, 50]),          # sorted, duplicates removed
+    ([75, 60, 15, 0], [0, 15]),             # minutes modulo 60 first
+    ([-5], [55]),
+])
+def test_clock_mode_values(value, expected):
+    cfg = parse_config(with_values("beacon", clock_mode=value, time_zone="Asia/Bangkok"))
+    assert cfg.beacon.clock_mode == expected
+    assert cfg.beacon.time_zone == "Asia/Bangkok"
+
+
+def test_clock_mode_replaces_interval():
+    # the beacon is on with interval 0, and the beep may be longer than `interval`
+    assert parse_config(with_values("beacon", clock_mode=[0], interval=0)).beacon_enabled()
+    raw = with_values("beacon", clock_mode=[0, 30], interval=2)
+    raw["tone"] = {"duration": 5.0}
+    parse_config(raw)
+
+
 def test_int_is_accepted_for_float_and_converted():
     cfg = parse_config(with_values("beacon", interval=30))
     assert isinstance(cfg.beacon.interval, float)
@@ -127,6 +151,18 @@ def test_log_level_is_case_insensitive():
     (with_values("beacon", channels="Beacon"), "channels must be of type list[str]"),
     (with_values("beacon", interval=0.5), "interval must be 0 (no periodic beacon) or >= 1"),
     (with_values("beacon", interval=0), "[roger] enabled must be true"),
+    (with_values("beacon", clock_mode=True), "clock_mode must be false or a list of whole"),
+    (with_values("beacon", clock_mode=0), "clock_mode must be false or a list of whole"),
+    (with_values("beacon", clock_mode=["0"]), "clock_mode must be false or a list of whole"),
+    (with_values("beacon", clock_mode=[0.5]), "clock_mode must be false or a list of whole"),
+    (with_values("beacon", clock_mode=[True]), "clock_mode must be false or a list of whole"),
+    (with_values("beacon", clock_mode=[]), "clock_mode must have at least one minute"),
+    (with_values("beacon", time_zone="Asia/Bangkog"), "unknown time zone 'Asia/Bangkog'"),
+    (with_values("beacon", time_zone=7), "time_zone must be of type str"),
+    ({**with_values("tone", duration=10.0, repeat=7),
+      "beacon": {"clock_mode": [0, 1]}}, "clock_mode minutes (60 s)"),
+    (with_values("chat", command_enabled="yes"), "command_enabled must be of type bool"),
+    (with_values("chat", enabled=True), "[chat] unknown key"),
     (with_values("roger", enabled="yes"), "enabled must be of type bool"),
     (with_values("roger", hangtime=1), "[roger] unknown key"),
     (with_values("roger", hang_time=0.05), "hang_time must be 0.1-5"),

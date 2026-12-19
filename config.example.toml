@@ -21,6 +21,12 @@ channels = ["/"]
 interval = 60                # seconds from the start of one beep to the start of the next
                              # 0 = no periodic beacon (roger-only mode, needs [roger] enabled)
 start_delay = 5              # seconds after joining the channel before the first beep
+clock_mode = false           # false = beep every `interval` seconds
+                             # list of minutes (0-59) = beep at these minutes of every hour;
+                             # `interval` is then not used, and `start_delay`
+                             # only for the startup chat message.
+                             # [0] = every full hour, [0, 10, 20, 30, 40, 50] = every 10 minutes
+time_zone = "Asia/Bangkok"   # IANA time zone name for clock_mode (default: "UTC")
 
 [tone]
 # frequency and duration: one value per beep, e.g. frequency = [800, 1200] with repeat = 2.
@@ -65,12 +71,14 @@ codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdela
 
 [chat]
 # start_delay seconds after the service starts, the bot posts one chat message in its
-# channel, e.g. "mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON".
+# channel, e.g. "mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON".
 # It is not repeated after a reconnect. The bot needs the "Text message" permission.
 # announcement: extra text, added on a new line of that message. HTML is allowed
 # (<b>, <a href="...">, <br> for line breaks; plain line breaks are not shown).
 # "" = no extra text. For long text use a multi-line string: """ ... """
 announcement = ""
+command_enabled = false      # true = answer chat commands: /date, /help, /status, /version
+                             # (/date and /status use [beacon] time_zone)
 
 [logging]
 level = "INFO"               # DEBUG shows every beep

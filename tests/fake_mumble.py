@@ -86,6 +86,7 @@ class FakeUsers(dict):
     def __init__(self):
         super().__init__()
         self.myself = {"session": 1, "channel_id": 0}
+        self.myself_session = 1
         self[1] = self.myself
 
 
@@ -120,6 +121,15 @@ class FakePermissionDenied:
 
 
 DENY_TYPES = ["Text", "Permission", "SuperUser", "ChannelName", "TextTooLong"]
+
+
+class FakeTextMessage:
+    """The fields of a Mumble TextMessage (protobuf) that the bot uses."""
+
+    def __init__(self, message, actor, channel_id=(), tree_id=(), session=()):
+        self.message = message
+        self.actor = actor
+        self.channel_id, self.tree_id, self.session = channel_id, tree_id, session
 
 
 class FakeMumble:
@@ -217,6 +227,10 @@ class FakeMumble:
 
     def add_user(self, session, name, channel_id):
         self.users[session] = {"session": session, "name": name, "channel_id": channel_id}
+
+    def chat(self, actor, message, **to):
+        """Receive a chat message; `to`: channel_id=[..], tree_id=[..] or session=[..]."""
+        self.callbacks[compat.CLBK_TEXT_RECEIVED](FakeTextMessage(message, actor, **to))
 
     def talk(self, session, seconds, target=compat.AUDIO_TARGET_NORMAL, packet=0.02,
              level_db=-25):

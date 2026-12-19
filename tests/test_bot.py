@@ -182,6 +182,7 @@ def test_constants_match_pymumble():
     assert compat.CLBK_CONNECTED == c.PYMUMBLE_CLBK_CONNECTED
     assert compat.CLBK_DISCONNECTED == c.PYMUMBLE_CLBK_DISCONNECTED
     assert compat.CLBK_SOUND_RECEIVED == c.PYMUMBLE_CLBK_SOUNDRECEIVED
+    assert compat.CLBK_TEXT_RECEIVED == c.PYMUMBLE_CLBK_TEXTMESSAGERECEIVED
 
 
 @pytest.mark.parametrize("packet_ms, overhead", [(10, 39200), (20, 19600), (40, 9800), (60, 6533)])
@@ -493,6 +494,7 @@ def started(rest):
     ({"interval": 60}, False, "Beacon every 60 s, Roger beep OFF"),
     ({"interval": 90.5}, True, "Beacon every 90.5 s, Roger beep ON"),
     ({"interval": 0}, True, "Beacon OFF, Roger beep ON"),
+    ({"clock_mode": [30, 0]}, False, "Beacon every hour at minute 0, 30, Roger beep OFF"),
 ])
 def test_startup_line(beacon, roger_on, expected):
     from beacon.bot import startup_line
@@ -662,5 +664,96 @@ def test_unreadable_permission_denied_does_not_raise(caplog):
         assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
         fake.deny(object())   # must not raise in the pymumble thread
         assert warnings_matching(caplog, "details unreadable")
+    finally:
+        stop_bot(bot, t)
+
+
+# ------------------------------------------------------------------ clock mode
+
+FULL_HOUR = 1_800_000_000              # a full hour in UTC (2027-01-15 08:00)
+
+
+def clock_raw(minutes, **values):
+    raw = copy.deepcopy(RAW)
+    raw["beacon"].update(clock_mode=minutes, **values)
+    return raw
+
+
+def set_wall_clock(monkeypatch, start):
+    """Let the bot's time of day run from `start` (Unix time)."""
+    offset = start - time.monotonic()
+    monkeypatch.setattr(bot_module, "wall_clock", lambda: time.monotonic() + offset)
+
+
+def seconds_to_next_beep(bot):
+    return bot._next_beep - time.monotonic()
+
+
+def test_clock_mode_beeps_at_the_listed_minute(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    set_wall_clock(monkeypatch, FULL_HOUR - 0.8)
+    bot, fake = make_bot(clock_raw([0, 30], time_zone="Asia/Bangkok"))
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: bot._next_beep is not None)
+        assert fake.sound_output.sent == []      # start_delay 0 is not used
+        assert wait_for(lambda: len(fake.sound_output.sent) == 1, timeout=3)
+        assert FULL_HOUR <= bot_module.wall_clock() < FULL_HOUR + 0.5
+        time.sleep(1.2)
+        assert len(fake.sound_output.sent) == 1  # interval 1 is not used
+        assert bot._next_clock_beep == FULL_HOUR + 1800
+    finally:
+        stop_bot(bot, t)
+    assert warnings_matching(caplog, "every hour at minute 0, 30 (Asia/Bangkok)")
+    assert warnings_matching(caplog, "next beacon at 15:00 +07")
+
+
+def test_once_ignores_clock_mode(monkeypatch):
+    set_wall_clock(monkeypatch, FULL_HOUR + 60)
+    bot, fake = make_bot(clock_raw([0]))
+    assert bot.run(once=True) == EXIT_OK
+    assert fake.sound_output.sent == [bot.beep]
+
+
+def test_clock_mode_never_beeps_twice_for_one_minute(monkeypatch):
+    bot, _ = make_bot(clock_raw([0, 10]))
+    set_wall_clock(monkeypatch, FULL_HOUR - 10)
+    bot._schedule_first_beep()
+    assert bot._next_clock_beep == FULL_HOUR
+    set_wall_clock(monkeypatch, FULL_HOUR - 0.01)   # the loop woke up a little early
+    bot._schedule_next_beep(time.monotonic())
+    assert bot._next_clock_beep == FULL_HOUR + 600
+    set_wall_clock(monkeypatch, FULL_HOUR - 5)      # then the clock is set back
+    bot._follow_clock_change()
+    assert bot._next_clock_beep == FULL_HOUR + 600
+    assert seconds_to_next_beep(bot) == pytest.approx(605, abs=0.2)
+
+
+@pytest.mark.parametrize("new_time, next_beep, seconds", [
+    (300, 600, 300),        # clock not changed
+    (320, 600, 280),        # forward
+    (605, 600, -5),         # forward into the planned minute: due now
+    (700, 3600, 2900),      # forward past the planned minute: not made up
+    (-600, 0, 600),         # back
+])
+def test_clock_mode_follows_system_clock(monkeypatch, new_time, next_beep, seconds):
+    bot, _ = make_bot(clock_raw([0, 10]))
+    set_wall_clock(monkeypatch, FULL_HOUR + 300)
+    bot._schedule_first_beep()
+    set_wall_clock(monkeypatch, FULL_HOUR + new_time)
+    bot._follow_clock_change()
+    assert bot._next_clock_beep == FULL_HOUR + next_beep
+    assert seconds_to_next_beep(bot) == pytest.approx(seconds, abs=0.2)
+
+
+def test_clock_mode_with_roger_moves_back(monkeypatch):
+    # the next beacon can be an hour away, so the bot must not wait for it
+    monkeypatch.setattr(bot_module, "CHANNEL_CHECK_EVERY", 0.3)
+    set_wall_clock(monkeypatch, FULL_HOUR + 60)
+    bot, fake, t, _ = start_roger_bot(roger_raw(beacon={"clock_mode": [0]}))
+    try:
+        fake.users.myself["channel_id"] = 0
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7, timeout=2)
+        assert fake.sound_output.sent == []
     finally:
         stop_bot(bot, t)

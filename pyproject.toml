@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mumble-beacon"
 dynamic = ["version"]
-description = "Play a beacon beep in a Mumble channel at a fixed interval"
+description = "Play a beacon beep in a Mumble channel at a fixed interval or at fixed minutes of every hour"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "tzdata"]   # tzdata: time zone names on Windows
 
 [project.scripts]
 mumble-beacon = "beacon.__main__:main"

@@ -2,8 +2,9 @@
 
 A Target decides how the bot's audio reaches the configured channel(s).
 The bot calls `reset()` after every (re)connection, `prepare()` before every beacon
-beep (and in roger-only mode to move back), and `is_ready()` before a roger beep
-and before the startup chat message, which it sends with `send_text()`.
+beep (and, with the roger beep, to move back in roger-only and clock mode), and
+`is_ready()` before a roger beep and before the startup chat message, which it sends
+with `send_text()`.
 A target logs why it is not ready; the bot logs that the beep was skipped.
 A WhisperTarget's send_text() would send the text to every configured channel.
 

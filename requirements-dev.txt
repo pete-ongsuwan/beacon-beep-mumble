@@ -1,3 +1,4 @@
 # For development and tests: pip install -r requirements-dev.txt
 -r requirements.txt
 pytest>=7
+tzdata                   # time zone names on Windows; Linux has its own data

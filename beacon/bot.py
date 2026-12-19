@@ -1,14 +1,17 @@
 """The beacon bot: keeps a Mumble connection and sends the beep on a fixed schedule.
 
+The schedule is an interval, or fixed minutes of every hour (clock mode, schedule.py).
+
 Optionally it also listens to the channel and sends a roger beep when a
-transmission ends (see roger.py).
+transmission ends (see roger.py), and answers chat commands (see chat.py).
 
 Threads: pymumble runs its own (daemon) thread for the socket, the audio sending
 and the callbacks. The main thread runs BeaconBot._loop(), which only polls the
 connection state; it never blocks in pymumble while disconnected, so a stop
 request (SIGTERM) is handled within a second. Only the main thread sends audio
-(beacon and roger beep) and the startup chat message; the sound callback of the
-pymumble thread only records the time of each received packet.
+(beacon and roger beep), the startup chat message and chat replies; the sound callback
+of the pymumble thread only records the time of each received packet, and the chat
+callback only queues the command.
 """
 
 from __future__ import annotations
@@ -17,14 +20,18 @@ import html
 import logging
 import threading
 import time
-from dataclasses import asdict
+from collections import deque
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any, Callable
 
 from . import __version__, compat
+from .chat import COMMANDS, BotStatus, parse_command, reply_text
 from .compat import MumbleClient
 from .config import VALID_PACKET_MS, Config, ToneConfig
 from .exit_codes import EXIT_FAILURE, EXIT_OK
 from .roger import RogerMonitor, pcm_level_db
+from .schedule import load_time_zone, next_clock_time
 from .targets import ROOT_CHANNEL_ID, Target, create_target, current_channel_id
 from .tone import make_beep, pcm_duration
 from .waiting import wait_until
@@ -38,13 +45,32 @@ ROGER_POLL = 0.05                # longest sleep while listening for the roger b
 DISCONNECTED_POLL = 0.5          # main loop sleep while not connected
 REGISTER_CONFIRM_TIMEOUT = 5.0   # wait for the server to confirm a registration
 BEACON_WAIT_FOR_ROGER = 2.0      # a due beacon waits this long for a playing roger beep
-CHANNEL_CHECK_EVERY = 30.0       # roger-only mode: how often to check the bot's channel
+CHANNEL_CHECK_EVERY = 30.0       # how often to check the bot's channel for the roger beep
 ANNOUNCE_RETRY = 1.0             # startup message: check again while the bot is not in its channel
+CHAT_POLL = 0.2                  # longest sleep while listening for chat commands
+CHAT_REPLY_DELAY = 1.0           # before each chat reply, also between two replies
+MAX_WAITING_COMMANDS = 5         # more chat commands are dropped while these wait
 CALLBACK_POLL = 0.1              # connected, waiting for the CONNECTED callback to run
 READY_POLL = 0.2                 # --register: polling for login and registration
 SEND_POLL = 0.05                 # --once: polling the sound buffer
 SEND_TIMEOUT_MARGIN = 5.0        # --once: extra time to send the beep, on top of its length
 SOCKET_FLUSH_DELAY = 0.5         # --once: let the last packet leave the socket before closing
+CLOCK_TOLERANCE = 0.1            # clock mode: follow the system clock when it is off by more
+
+wall_clock = time.time           # its own name, so that tests can set the time of day
+
+VERSION_TEXT = f"mumble-beacon {__version__}"
+
+
+@dataclass(frozen=True)
+class _ReceivedCommand:
+    """A chat command that waits for its reply."""
+
+    command: str
+    sender: str
+    received: float        # time.monotonic()
+    channel_id: int | None  # reply to this channel, or ...
+    session: int | None     # ... privately to this user
 
 
 class BeaconBot:
@@ -69,6 +95,13 @@ class BeaconBot:
         # Set by run(): the roger monitor only exists while listening (not in --once).
         self.roger: RogerMonitor | None = None
         self._beacon_on = cfg.beacon_enabled()
+        self._clock_minutes: list[int] = cfg.beacon.clock_mode or []  # empty: interval mode
+        self._zone = load_time_zone(cfg.beacon.time_zone)
+        # Set by run(): chat commands are not answered in --once and --register.
+        self._chat_on = False
+        self._commands: deque[_ReceivedCommand] = deque()  # filled by the chat callback
+        self._last_reply = float("-inf")
+        self._started = self._connected_since = time.monotonic()
         self._ignored_users = {name.strip().casefold() for name in cfg.roger.ignore_users}
         self._sound_error_logged = False
 
@@ -79,7 +112,11 @@ class BeaconBot:
         # Main loop state
         self._connection_ready = False               # set up for the current connection
         self._next_beep: float | None = None         # None: no beacon scheduled
-        self._next_channel_check = 0.0               # roger-only mode
+        # Clock mode: the time of day (wall_clock) of the next and the last beacon.
+        # _next_beep is the same moment as _next_clock_beep in time.monotonic().
+        self._next_clock_beep = 0.0
+        self._last_clock_beep = 0.0
+        self._next_channel_check = 0.0
         self._announce_pending = False               # startup chat message not sent yet
         self._announce_at: float | None = None       # when to send it (None: not scheduled)
         self._disconnected_since: float | None = None
@@ -95,7 +132,8 @@ class BeaconBot:
         """Connect and run until stop() is called; always disconnects before returning.
 
         once=True: send one beep after connecting, wait until it is sent, then return.
-        The roger beep and the startup chat message are not active with once=True.
+        The roger beep, clock mode, the startup chat message and chat commands are not
+        active with once=True.
 
         Returns EXIT_OK after stop() or a successful --once beep, and EXIT_FAILURE
         when the pymumble thread dies (e.g. login rejected), or with once=True when
@@ -103,10 +141,14 @@ class BeaconBot:
         """
         self._beacon_on = once or self.cfg.beacon_enabled()
         self._announce_pending = not once  # once per run, not after each reconnect
+        if once:
+            self._clock_minutes = []  # beep now, not at the next listed minute
         if self.cfg.roger.enabled and not once:
             self.roger = RogerMonitor(self.cfg.roger.hang_time,
                                       self.cfg.roger.min_transmission,
                                       self.cfg.roger.voice_level_db)
+        self._chat_on = self.cfg.chat.command_enabled and not once
+        self._started = time.monotonic()
         self._connect()
         self._log_start()
         try:
@@ -130,9 +172,10 @@ class BeaconBot:
     # ------------------------------------------------------------------ connection
 
     def _connect(self) -> None:
+        log.info("%s", VERSION_TEXT)
         log.info("connecting to %s as %r", self._server_address(), self.cfg.server.username)
         m = self._factory(self.cfg)
-        m.set_application_string(f"mumble-beacon {__version__}")
+        m.set_application_string(VERSION_TEXT)
         m.set_codec_profile(self.cfg.audio.codec_profile)
         if self.roger is not None:
             # Callback first: without one, pymumble keeps every decoded packet in a
@@ -141,6 +184,8 @@ class BeaconBot:
             m.set_receive_sound(True)
         else:
             m.set_receive_sound(False)  # no Opus decoding of other users' audio
+        if self._chat_on:
+            m.callbacks.set_callback(compat.CLBK_TEXT_RECEIVED, self._on_text_received)
         m.callbacks.set_callback(compat.CLBK_CONNECTED, self._on_connected)
         m.callbacks.set_callback(compat.CLBK_DISCONNECTED, self._on_disconnected)
         m.callbacks.set_callback(compat.CLBK_PERMISSION_DENIED, self._on_permission_denied)
@@ -199,6 +244,29 @@ class BeaconBot:
             return True
         return user.get("channel_id", ROOT_CHANNEL_ID) == current_channel_id(self.mumble)
 
+    # `message` is a Mumble TextMessage (protobuf). pymumble starts a new thread for each
+    # message, so an error here ends only that thread (and is logged by __main__).
+    def _on_text_received(self, message: Any) -> None:
+        """Queue a chat command for the main loop; ignore every other message."""
+        command = parse_command(message.message)
+        if command not in COMMANDS:
+            return  # normal chat, or a command for another bot
+        sender = self.mumble.users.get(message.actor)
+        if sender is None or message.actor == self.mumble.users.myself_session:
+            return
+        channel_id = session = None
+        if message.channel_id or message.tree_id:
+            channel_id = current_channel_id(self.mumble)
+            if channel_id not in (*message.channel_id, *message.tree_id):
+                return  # sent to another channel
+        else:
+            session = message.actor  # private message: reply privately
+        if len(self._commands) >= MAX_WAITING_COMMANDS:
+            log.debug("too many chat commands; /%s dropped", command)
+            return
+        self._commands.append(_ReceivedCommand(command, sender.get("name", "?"),
+                                               time.monotonic(), channel_id, session))
+
     def _server_address(self) -> str:
         return f"{self.cfg.server.host}:{self.cfg.server.port}"
 
@@ -218,7 +286,11 @@ class BeaconBot:
 
     def _log_start(self) -> None:
         target = self.target.describe()
-        if self._beacon_on:
+        if self._clock_minutes:
+            log.info("beacon: %s, every hour at minute %s (%s), %s",
+                     target, ", ".join(map(str, self._clock_minutes)),
+                     self.cfg.beacon.time_zone, describe_tone(self.cfg.tone))
+        elif self._beacon_on:
             log.info("beacon: %s, every %.0f s, %s",
                      target, self.cfg.beacon.interval, describe_tone(self.cfg.tone))
         else:
@@ -232,6 +304,8 @@ class BeaconBot:
                      roger.hang_time, roger.min_transmission, roger.voice_level_db,
                      "yes" if roger.link_channel else "no",
                      "skip" if roger.skip_beacon else "play", len(self._ignored_users))
+        if self._chat_on:
+            log.info("chat commands: %s", ", ".join(f"/{name}" for name in COMMANDS))
 
     # ------------------------------------------------------------------ per-connection setup
 
@@ -242,6 +316,7 @@ class BeaconBot:
         self.target.reset(self.mumble)
         if self.roger is not None:
             self.roger.reset()  # pymumble has new user objects; old timings are void
+        self._commands.clear()  # their session ids belong to the old connection
 
     def _apply_audio_settings(self) -> None:
         m, audio = self.mumble, self.cfg.audio
@@ -299,7 +374,9 @@ class BeaconBot:
 
             self._roger_if_due()
             self._return_to_channel_if_due()
+            self._follow_clock_change()
             self._announce_if_due()
+            self._reply_to_chat_if_due()
             exit_code = self._beep_if_due(once)
             if exit_code is not None:
                 return exit_code
@@ -338,19 +415,24 @@ class BeaconBot:
         if self._connections != self._seen_connections:
             self._seen_connections = self._connections
             self._disconnected_since = None
+            self._connected_since = time.monotonic()
             self._setup_connection()
             self._connection_ready = True
+            self._schedule_first_beep()
             now = time.monotonic()
-            self._next_beep = now + self.cfg.beacon.start_delay if self._beacon_on else None
             self._next_channel_check = now + CHANNEL_CHECK_EVERY
             if self._announce_pending:  # a reconnect before it was sent: start again
                 self._announce_at = now + self.cfg.beacon.start_delay
         return self._connection_ready
 
     def _return_to_channel_if_due(self) -> None:
-        """Roger-only mode: move back if someone moved the bot (the beacon does this otherwise)."""
-        if self._beacon_on:
-            return  # the target moves the bot back before every beacon
+        """Move back if someone moved the bot, so that the roger beep keeps working.
+
+        Only needed in roger-only mode and clock mode (the next beacon can be an hour
+        away). In interval mode the target moves the bot back before every beacon.
+        """
+        if self.roger is None or (self._beacon_on and not self._clock_minutes):
+            return
         now = time.monotonic()
         if now < self._next_channel_check:
             return
@@ -401,6 +483,26 @@ class BeaconBot:
         log.debug("roger beep after %.1f s (%.1f s of sound) from %s",
                   transmission.length, transmission.sound, ", ".join(transmission.talkers))
 
+    def _reply_to_chat_if_due(self) -> None:
+        """Answer the oldest waiting chat command, CHAT_REPLY_DELAY after it was received."""
+        if not self._commands:
+            return
+        now = time.monotonic()
+        if now < max(self._commands[0].received, self._last_reply) + CHAT_REPLY_DELAY:
+            return
+        self._last_reply = now
+        waiting = self._commands.popleft()
+        compat.send_text(self.mumble, reply_text(waiting.command, self._status(now)),
+                         channel_id=waiting.channel_id, session=waiting.session)
+        log.info("chat command /%s from %s answered", waiting.command, waiting.sender)
+
+    def _status(self, now: float) -> BotStatus:
+        wall = wall_clock()
+        return BotStatus(
+            version=VERSION_TEXT, now=wall, zone=self._zone,
+            next_beacon=None if self._next_beep is None else wall + self._next_beep - now,
+            running=now - self._started, connected=now - self._connected_since)
+
     def _beep_if_due(self, once: bool) -> int | None:
         """Send the beep when it is due. Returns an exit code when the run should end."""
         if self._next_beep is None:  # periodic beacon off
@@ -423,7 +525,49 @@ class BeaconBot:
         self._schedule_next_beep(now)
         return None
 
+    def _schedule_first_beep(self) -> None:
+        """Plan the first beacon after a (re)connection."""
+        if not self._beacon_on:
+            self._next_beep = None
+        elif self._clock_minutes:
+            self._schedule_clock_beep()
+            log.info("next beacon at %s",
+                     datetime.fromtimestamp(self._next_clock_beep, self._zone)
+                     .strftime("%H:%M %Z"))
+        else:
+            self._next_beep = time.monotonic() + self.cfg.beacon.start_delay
+
+    def _schedule_clock_beep(self) -> None:
+        """Clock mode: plan the beacon for the next listed minute."""
+        wall = after = wall_clock()
+        # The clock can be slightly behind the last beacon (small clock corrections);
+        # do not beep for the same minute twice.
+        if 0 < self._last_clock_beep - wall < 60:
+            after = self._last_clock_beep
+        self._next_clock_beep = next_clock_time(after, self._clock_minutes, self._zone)
+        self._next_beep = time.monotonic() + self._next_clock_beep - wall
+
+    def _follow_clock_change(self) -> None:
+        """Clock mode: correct the plan when the system clock was changed (e.g. by NTP).
+
+        The main loop waits in time.monotonic(), which does not follow such changes.
+        """
+        if not self._clock_minutes or self._next_beep is None:
+            return
+        now = time.monotonic()
+        remaining = self._next_clock_beep - wall_clock()
+        if abs(remaining - (self._next_beep - now)) <= CLOCK_TOLERANCE:
+            return
+        if -60 < remaining <= 0:  # the clock jumped into the planned minute: beep now
+            self._next_beep = now + remaining
+        else:
+            self._schedule_clock_beep()
+
     def _schedule_next_beep(self, now: float) -> None:
+        if self._clock_minutes:
+            self._last_clock_beep = self._next_clock_beep
+            self._schedule_clock_beep()
+            return
         # Fixed schedule (no drift): add the interval to the planned time, not to `now`.
         self._next_beep += self.cfg.beacon.interval
         if self._next_beep <= now:  # we were late (e.g. slow channel join): do not catch up
@@ -443,7 +587,11 @@ class BeaconBot:
     def _sleep_until_next_check(self) -> None:
         # While listening, check often: the roger beep must follow the end of a
         # transmission quickly, and no callback wakes the main loop.
-        longest = ROGER_POLL if self.roger is not None else MAX_SLEEP
+        # The same goes for chat commands, but they are less urgent.
+        if self.roger is not None:
+            longest = ROGER_POLL
+        else:
+            longest = CHAT_POLL if self._chat_on else MAX_SLEEP
         due = [t for t in (self._next_beep, self._announce_at) if t is not None]
         if not due:
             self.stop_event.wait(longest)
@@ -508,10 +656,14 @@ class BeaconBot:
 
 def startup_line(cfg: Config, roger_on: bool) -> str:
     """First line of the startup chat message (plain text), e.g.
-    "mumble-beacon 0.2.0 started: Beacon every 60 s, Roger beep ON"."""
-    beacon = (f"Beacon every {cfg.beacon.interval:g} s" if cfg.beacon_enabled()
-              else "Beacon OFF")
-    return f"mumble-beacon {__version__} started: {beacon}, Roger beep {'ON' if roger_on else 'OFF'}"
+    "mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON"."""
+    if cfg.beacon.clock_mode:
+        beacon = f"Beacon every hour at minute {', '.join(map(str, cfg.beacon.clock_mode))}"
+    elif cfg.beacon_enabled():
+        beacon = f"Beacon every {cfg.beacon.interval:g} s"
+    else:
+        beacon = "Beacon OFF"
+    return f"{VERSION_TEXT} started: {beacon}, Roger beep {'ON' if roger_on else 'OFF'}"
 
 
 def text_limit(mumble: MumbleClient, message: str) -> int:
