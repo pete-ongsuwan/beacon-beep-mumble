@@ -9,3 +9,6 @@ dist/
 /test*.toml
 # local config with real settings (copy of config.example.toml)
 /config.toml
+# voice history ([history] file) and its SQLite journal; data/ for a separate folder
+history.sqlite*
+/data/

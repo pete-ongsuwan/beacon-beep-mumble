@@ -28,6 +28,8 @@ ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes
+# Writable /var/lib/mumble-beacon for [history] file = "/var/lib/mumble-beacon/NAME.sqlite"
+StateDirectory=mumble-beacon
 
 [Install]
 WantedBy=multi-user.target

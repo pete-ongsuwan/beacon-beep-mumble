@@ -7,6 +7,7 @@ Flow: TOML -> one dataclass per section (_build, with type checks)
 
 from __future__ import annotations
 
+import logging
 import ssl
 import tomllib
 from dataclasses import MISSING, asdict, dataclass, field
@@ -15,6 +16,12 @@ from typing import Any, Callable, Literal, TypeVar
 
 from .schedule import load_time_zone, shortest_gap
 from .tone import per_beep
+
+log = logging.getLogger(__name__)
+
+# Annotation for a true/false key where any other value means false (with a warning),
+# instead of a config error. User decision for [chat] announce_when_login.
+LenientBool = bool
 
 # Version 1 sends to one channel only. When WhisperTarget is added
 # (see targets.py), raise this limit.
@@ -118,7 +125,17 @@ class AudioConfig:
 class ChatConfig:
     # Extra text (HTML) after the version line of the startup chat message; "" = none.
     announcement: str = ""
+    # Also post the announcement start_delay after a user enters the bot's channel
+    announce_when_login: LenientBool = False
     command_enabled: bool = False  # answer chat commands, see chat.py
+
+
+@dataclass
+class HistoryConfig:
+    enabled: bool = False          # record transmissions in an SQLite file (history.py)
+    # Relative paths are relative to the folder of the config file (load_config()).
+    file: str = "history.sqlite"
+    keep_days: int = 90            # delete older rows; 0 = keep all
 
 
 @dataclass
@@ -138,6 +155,7 @@ class Config:
     roger_tone: RogerToneConfig = field(default_factory=RogerToneConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     chat: ChatConfig = field(default_factory=ChatConfig)
+    history: HistoryConfig = field(default_factory=HistoryConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     def beacon_enabled(self) -> bool:
@@ -167,6 +185,7 @@ _SECTIONS: dict[str, type] = {
     "roger_tone": RogerToneConfig,
     "audio": AudioConfig,
     "chat": ChatConfig,
+    "history": HistoryConfig,
     "logging": LoggingConfig,
 }
 _REQUIRED_SECTIONS = ("server",)  # the others may be left out: all their keys have defaults
@@ -197,6 +216,7 @@ _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
     "int": _is_int,
     "float": _is_number,
     "bool": lambda value: isinstance(value, bool),
+    "LenientBool": lambda value: True,  # anything; _check_types() turns non-true into False
     "list[str]": _is_list_of(_is_str),
     "list[float]": _is_list_of(_is_number),
     "Literal[False] | list[int]":
@@ -228,18 +248,19 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"cannot parse {path}: {e}") from None
     except OSError as e:  # e.g. no read permission for the service user
         raise ConfigError(f"cannot read {path}: {e.strerror or e}") from None
-    return parse_config(raw)
+    return parse_config(raw, base_dir=path.absolute().parent)
 
 
-def parse_config(raw: dict[str, Any]) -> Config:
+def parse_config(raw: dict[str, Any], base_dir: str | Path | None = None) -> Config:
     """Build a Config from a dict (as read from TOML), normalize and validate it.
 
+    base_dir: folder for relative paths ([history] file); default: the current folder.
     Raises ConfigError on the first problem found.
     """
     _check_sections(raw)
     cfg = Config(**{name: _build(cls, raw.get(name, {}), name)
                     for name, cls in _SECTIONS.items()})
-    _normalize(cfg)
+    _normalize(cfg, Path(base_dir) if base_dir is not None else Path.cwd())
     _validate(cfg)
     return cfg
 
@@ -281,15 +302,22 @@ def _check_types(obj: Any, section: str) -> None:
         if not _TYPE_CHECKS[f.type](value):
             expected = _TYPE_NAMES.get(f.type, f"of type {f.type}")
             raise ConfigError(f"[{section}] {name} must be {expected}, got {value!r}")
-        if f.type == "float":
+        if f.type == "LenientBool" and not isinstance(value, bool):
+            log.warning("[%s] %s must be true or false, got %r; using false",
+                        section, name, value)
+            setattr(obj, name, False)
+        elif f.type == "float":
             setattr(obj, name, float(value))  # TOML `30` -> 30.0
         elif f.type == "list[float]":
             setattr(obj, name, [float(v) for v in value])
 
 
-def _normalize(cfg: Config) -> None:
+def _normalize(cfg: Config, base_dir: Path) -> None:
     cfg.logging.level = cfg.logging.level.upper()
     cfg.chat.announcement = cfg.chat.announcement.strip()
+    cfg.history.file = cfg.history.file.strip()
+    if cfg.history.file:
+        cfg.history.file = str(base_dir / Path(cfg.history.file).expanduser())
     if cfg.beacon.clock_mode:
         cfg.beacon.clock_mode = sorted({minute % 60 for minute in cfg.beacon.clock_mode})
 
@@ -308,6 +336,7 @@ def _validate(cfg: Config) -> None:
     _validate_roger(cfg.roger, cfg.beacon_enabled())
     _validate_roger_tone(cfg.roger_tone)
     _validate_audio(cfg.audio)
+    _validate_history(cfg.history)
     _validate_logging(cfg.logging)
 
 
@@ -417,6 +446,11 @@ def _validate_audio(audio: AudioConfig) -> None:
              f"[audio] frames_per_packet_ms must be one of {VALID_PACKET_MS}")
     _require(audio.codec_profile in VALID_CODEC_PROFILES,
              f"[audio] codec_profile must be one of {VALID_CODEC_PROFILES}")
+
+
+def _validate_history(history: HistoryConfig) -> None:
+    _require(history.file != "", "[history] file must not be empty")
+    _require(0 <= history.keep_days <= 36500, "[history] keep_days must be 0-36500 (0 = keep all)")
 
 
 def _validate_logging(logging_cfg: LoggingConfig) -> None:

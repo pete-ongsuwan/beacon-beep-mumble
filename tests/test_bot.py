@@ -757,3 +757,86 @@ def test_clock_mode_with_roger_moves_back(monkeypatch):
         assert fake.sound_output.sent == []
     finally:
         stop_bot(bot, t)
+
+
+# ---------------------------------------------------------------- announcement when users enter
+
+CAROL, DAVE = 12, 13
+
+
+def start_login_bot(announcement="Hello <b>net</b>", start_delay=0.4, **chat):
+    raw = copy.deepcopy(RAW)
+    raw["beacon"].update({"interval": 3600, "start_delay": start_delay})
+    raw["roger"] = {"ignore_users": ["OtherBot"]}
+    raw["chat"] = {"announcement": announcement, "announce_when_login": True, **chat}
+    bot, fake = make_bot(raw)
+    t, _ = run_in_thread(bot)
+    if announcement:
+        assert wait_for(lambda: fake.texts)            # the startup message
+    else:
+        assert wait_for(lambda: bot._connection_ready)
+    return bot, fake, t
+
+
+def test_announcement_after_users_enter_restarts_the_delay():
+    bot, fake, t = start_login_bot()
+    try:
+        assert len(fake.texts) == 1
+        start = time.monotonic()
+        fake.user_joins(CAROL, "Carol", 7)             # connects into the channel
+        time.sleep(0.2)
+        fake.user_joins(DAVE, "Dave", 5)
+        fake.user_moves(DAVE, 7)                       # moves in: restarts the delay
+        assert wait_for(lambda: len(fake.texts) == 2, timeout=2)
+        assert time.monotonic() - start >= 0.2 + 0.4
+        assert fake.texts[1] == (7, "Hello <b>net</b>")  # the announcement only
+        time.sleep(0.6)
+        assert len(fake.texts) == 2                    # one announcement for both
+        fake.user_moves(CAROL, 5)
+        fake.user_moves(CAROL, 7)                      # back again: a new announcement
+        assert wait_for(lambda: len(fake.texts) == 3, timeout=2)
+    finally:
+        stop_bot(bot, t)
+
+
+def test_entries_that_do_not_count():
+    bot, fake, t = start_login_bot()
+    try:
+        fake.user_joins(CAROL, "Carol", 5)             # another channel
+        fake.user_moves(CAROL, 0)
+        fake.user_joins(DAVE, "otherbot", 7)           # in [roger] ignore_users
+        fake.user_moves(1, 7)                          # the bot itself
+        fake.lose_connection()
+        fake.user_joins(ALICE, "Alice", 7)             # while logging in: already there
+        fake.connect()
+        time.sleep(1.0)
+        assert len(fake.texts) == 1                    # only the startup message
+    finally:
+        stop_bot(bot, t)
+
+
+def test_entry_before_the_startup_message_gets_no_extra_announcement():
+    bot, fake = make_bot({**RAW, "beacon": {"channels": ["Beacon"], "interval": 3600,
+                                            "start_delay": 0.5},
+                          "chat": {"announcement": "Hi", "announce_when_login": True}})
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: fake.users.myself["channel_id"] == 7)
+        fake.user_joins(CAROL, "Carol", 7)
+        assert wait_for(lambda: fake.texts)
+        time.sleep(0.9)
+        assert len(fake.texts) == 1
+    finally:
+        stop_bot(bot, t)
+
+
+@pytest.mark.parametrize("chat", [
+    {"announcement": "Hi"},                                       # announce_when_login off
+    {"announcement": "", "announce_when_login": True},           # nothing to announce
+])
+def test_no_entry_callbacks_when_not_needed(chat):
+    bot, fake = make_bot({**RAW, "chat": chat})
+    bot._announce_logins = (bot.cfg.chat.announce_when_login and bool(bot.cfg.chat.announcement))
+    bot._connect()
+    assert compat.CLBK_USER_CREATED not in fake.callbacks
+    assert compat.CLBK_USER_UPDATED not in fake.callbacks

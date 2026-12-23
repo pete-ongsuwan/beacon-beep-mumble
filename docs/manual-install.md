@@ -165,6 +165,9 @@ ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes
+# Only with [history] enabled: remove the # of ONE line (see "Voice history file" below)
+# ReadWritePaths=APP_DIR/data
+# StateDirectory=mumble-beacon
 
 [Install]
 WantedBy=multi-user.target
@@ -183,6 +186,92 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now mumble-beacon
 systemctl status mumble-beacon
 ```
+
+### Voice history file
+
+Only needed with `[history] enabled = true`. Two things must be true for the service:
+
+- `SERVICE_USER` can write to the **folder** of the history file, not only to the file:
+  SQLite creates a temporary journal file next to it.
+- The unit allows writing there. `ProtectSystem=strict` makes the whole file system,
+  including `APP_DIR`, `/opt` and `/var`, read-only for the service.
+
+The tests of step 4 run outside systemd, so they do not show a missing unit setting:
+the bot can write the file when you start it by hand, and still fail as a service.
+
+Choose one place for the file:
+
+| | A: `APP_DIR/data` folder | B: systemd state folder |
+|---|---|---|
+| File | `APP_DIR/data/history.sqlite` | `/var/lib/mumble-beacon/history.sqlite` |
+| `[history] file` | `"data/history.sqlite"` (relative to the folder of `config.toml`) | `"/var/lib/mumble-beacon/history.sqlite"` |
+| Folder | You create it and set the owner | systemd creates it, owned by `SERVICE_USER` |
+| Unit line | `ReadWritePaths=APP_DIR/data` | `StateDirectory=mumble-beacon` |
+| Good for | Keeping everything in `APP_DIR` | The simplest setup; the file stays outside the code folder |
+
+Do not put the file directly next to `config.toml` (`file = "history.sqlite"`): that
+needs `ReadWritePaths=APP_DIR` and write access to `APP_DIR`, so the service could
+also change its own code.
+
+#### A: `data` folder in `APP_DIR`
+
+1. Create the folder, owned by the service user:
+
+   ```bash
+   sudo mkdir APP_DIR/data
+   sudo chown SERVICE_USER:SHARED_GROUP APP_DIR/data
+   sudo chmod 750 APP_DIR/data          # the shared group may read the history
+   ```
+
+2. In `config.toml`:
+
+   ```toml
+   [history]
+   enabled = true
+   file = "data/history.sqlite"
+   ```
+
+3. In `/etc/systemd/system/mumble-beacon.service`, remove the `#` before
+   `ReadWritePaths=APP_DIR/data`. If `APP_DIR` is reached through a symlink, write the
+   real path (`readlink -f APP_DIR/data`) to be safe.
+
+#### B: systemd state folder
+
+1. In `config.toml`:
+
+   ```toml
+   [history]
+   enabled = true
+   file = "/var/lib/mumble-beacon/history.sqlite"
+   ```
+
+2. In `/etc/systemd/system/mumble-beacon.service`, remove the `#` before
+   `StateDirectory=mumble-beacon`. At each start, systemd creates
+   `/var/lib/mumble-beacon` if it is missing, makes `SERVICE_USER` the owner and makes
+   it writable for the service. You do not create the folder yourself.
+
+#### Then, for A and B
+
+```bash
+sudo -u SERVICE_USER APP_DIR/.venv/bin/mumble-beacon --check-config --config APP_DIR/config.toml
+#   the "history" part shows "enabled": true and the full path in "file"
+sudo systemd-analyze verify /etc/systemd/system/mumble-beacon.service
+sudo systemctl daemon-reload
+sudo systemctl restart mumble-beacon
+journalctl -u mumble-beacon --since "2 min ago" | grep 'voice history'
+```
+
+The log shows `voice history: created <file>` at the first start, and
+`voice history: opened <file>` later. If it shows
+`voice history off: ... (check the folder and its permissions)`, the bot keeps
+beeping without history. Check:
+
+- the owner of the folder (`ls -ld <folder>`; A only),
+- the `ReadWritePaths=` or `StateDirectory=` line, and that you ran `daemon-reload`,
+- on SELinux systems: `sudo ausearch -m avc -ts recent | grep mumble`.
+
+To read the history, see [Voice history in the README](../README.md#voice-history).
+Members of `SHARED_GROUP` can read the file in A; in B, use `sudo`.
 
 ## 6. SELinux (RHEL / Rocky / AlmaLinux)
 
@@ -319,20 +408,20 @@ computer and copy it to the server. PyPI works over IPv6, so `pip install` still
 
 ### Download and copy
 
-Each release has a tag (`v0.2.0`, ...); the newest code is on `main`:
+Each release has a tag (`v0.4.0`, ...); the newest code is on `main`:
 
 ```bash
 # on a computer that can reach GitHub (curl and scp also exist on Windows 10/11)
-curl -L -o beacon-beep-mumble-0.2.0.tar.gz \
-    https://github.com/pete-ongsuwan/beacon-beep-mumble/archive/refs/tags/v0.2.0.tar.gz
+curl -L -o beacon-beep-mumble-0.4.0.tar.gz \
+    https://github.com/pete-ongsuwan/beacon-beep-mumble/archive/refs/tags/v0.4.0.tar.gz
 # newest code instead of a release:
 #   .../beacon-beep-mumble/archive/refs/heads/main.tar.gz
 
-scp beacon-beep-mumble-0.2.0.tar.gz USER@SERVER:~/
+scp beacon-beep-mumble-0.4.0.tar.gz USER@SERVER:~/
 # an IPv6 address needs brackets:  scp FILE "USER@[2001:db8::10]:~/"
 ```
 
-The archive contains one top folder (`beacon-beep-mumble-0.2.0/`). It has no
+The archive contains one top folder (`beacon-beep-mumble-0.4.0/`). It has no
 `config.toml`, `.venv` or `.git`.
 
 ### First install from an archive
@@ -343,7 +432,7 @@ Unpack **directly into `APP_DIR`** (not into `/tmp` and then `mv`, see
 ```bash
 sudo mkdir -p APP_DIR
 sudo chown "$USER":SHARED_GROUP APP_DIR
-tar -xzf ~/beacon-beep-mumble-0.2.0.tar.gz -C APP_DIR --strip-components=1
+tar -xzf ~/beacon-beep-mumble-0.4.0.tar.gz -C APP_DIR --strip-components=1
 ```
 
 Then continue with the venv commands of [step 2](#2-clone-and-install) (from
@@ -358,25 +447,28 @@ the owner of `APP_DIR`, not as root:
 
 ```bash
 rm -rf ~/beacon-release && mkdir ~/beacon-release
-tar -xzf ~/beacon-beep-mumble-0.2.0.tar.gz -C ~/beacon-release --strip-components=1
+tar -xzf ~/beacon-beep-mumble-0.4.0.tar.gz -C ~/beacon-release --strip-components=1
 
 # preview first (-n): lists what would change, changes nothing
 rsync -rltn --delete --itemize-changes \
     --exclude config.toml --exclude .venv --exclude .git \
+    --exclude data --exclude 'history.sqlite*' \
     --exclude __pycache__ --exclude '*.egg-info' \
     ~/beacon-release/ APP_DIR/
 
 # the same without -n copies the files
 rsync -rlt --delete \
     --exclude config.toml --exclude .venv --exclude .git \
+    --exclude data --exclude 'history.sqlite*' \
     --exclude __pycache__ --exclude '*.egg-info' \
     ~/beacon-release/ APP_DIR/
 ```
 
 - The trailing `/` after `~/beacon-release/` matters: it copies the folder's
   *contents* into `APP_DIR`.
-- Add an `--exclude` for every other file of your own in `APP_DIR` (e.g. a second
-  config file). In the preview, `*deleting` lines show what `--delete` would remove.
+- `--exclude data --exclude 'history.sqlite*'` keeps the voice history file. Add an
+  `--exclude` for every other file of your own in `APP_DIR` (e.g. a second config
+  file). In the preview, `*deleting` lines show what `--delete` would remove.
 - `rsync -rlt` (not `-a`) does not copy owner, group or SELinux labels from the staging
   folder: new files get your user and the label of `APP_DIR`, as with `git pull`.
 - If `APP_DIR` was a git clone before, `.git` stays (excluded), and `git status` will
@@ -411,5 +503,6 @@ sudo systemctl restart mumble-beacon
 | `bitrate ... is limited by the server` | Server `bandwidth` too low for the bitrate | Follow the fixes in the message (step 4) |
 | `could not join channel ... (check the Enter permission)` | No Enter permission, or wrong channel name | Mumble ACL; use the full path `Parent/Child` |
 | `channel '...' not found on the server`, then `beep skipped` | Wrong name or path in `[beacon] channels` | Names are case-sensitive; `"/"` is the root channel. The bot joins as soon as the channel exists |
+| `voice history off: cannot open ...` (bot keeps running) | Folder of `[history] file` missing or not writable, or no `ReadWritePaths=` / `StateDirectory=` line in the unit | [Voice history file](#voice-history-file) |
 | `could not connect to ... within 30 s` (`--once`, exit code 1) | Server not reachable: wrong host or port, firewall | Check `[server] host` and `port` |
 | `login rejected` / connection thread stopped (exit code 1) | Wrong password or server rejects the user name | Check `[server]`; systemd retries every 10 s |

@@ -7,8 +7,11 @@ beacon beep tone in a channel at a fixed interval or at fixed minutes of every h
 - Optional **roger beep**: a short beep after someone in the channel stops talking.
   The periodic beacon can be turned off for a roger-only bot.
 - At startup, the bot posts its version and settings in the channel chat, with an
-  optional announcement text (HTML).
-- Optional **chat commands**: the bot answers `/version`, `/date`, `/status` and `/help`.
+  optional announcement text (HTML), which can also be repeated when users enter.
+- Optional **voice history**: records who talked, when and how long in an SQLite file;
+  the chat command `/history` shows the last minutes.
+- Optional **chat commands**: the bot answers `/version`, `/date`, `/status`, `/history`
+  and `/help`.
 - Runs as a systemd service; one service instance per config file.
 - Reconnects automatically, applies the audio settings again and joins the
   channel again. If someone moves the bot, it moves back before the next beep.
@@ -113,7 +116,11 @@ Only `[server] host` is required. Every other key, and every section except
 | | `frames_per_packet_ms` | `20` | 10, 20, 40 or 60 |
 | | `codec_profile` | `audio` | Opus mode: `audio`, `voip`, `restricted_lowdelay` |
 | `chat` | `announcement` | `""` | Extra text (HTML allowed) after the version line of the startup chat message; `""` = none |
+| | `announce_when_login` | `false` | Also post the announcement `start_delay` seconds after users enter the channel; any value other than `true` counts as `false` |
 | | `command_enabled` | `false` | Answer chat commands (see [Chat commands](#chat-commands)) |
+| `history` | `enabled` | `false` | Record transmissions in an SQLite file (see [Voice history](#voice-history)) |
+| | `file` | `history.sqlite` | The file; a relative path is relative to the folder of the config file |
+| | `keep_days` | `90` | Delete rows older than this, at start and once a day; `0` = keep all |
 | `logging` | `level` | `INFO` | `DEBUG` logs every beep |
 | | `pymumble_debug` | `false` | Very verbose protocol log |
 
@@ -126,7 +133,7 @@ server. If several channels have the same name, use the full path from the root.
 channel's chat, which every user in that channel can see:
 
 ```
-mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON
+mumble-beacon 0.4.0 started: Beacon every 60 s, Roger beep ON
 ```
 
 - `[chat] announcement` adds your own text on a new line of the same message.
@@ -140,6 +147,18 @@ mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON
   warning and sends only the version line.
 - Only users in the bot's own channel see it (not subchannels or linked channels).
 - `--once` sends no chat message.
+
+**Repeat the announcement for new users:** with `[chat] announce_when_login = true`,
+the bot posts the announcement (without the version line) again `start_delay` seconds
+after a user enters its channel, by connecting into it or by moving in. Each new entry
+restarts the delay, so several users who enter one after the other get one
+announcement. Example with `start_delay = 5`: users enter at second 0, 2, 3, 10 and 20;
+the announcement is posted at second 8, 15 and 25.
+- Not for the bot itself, users in `[roger] ignore_users`, users who are already in the
+  channel when the bot connects, or entries before the startup message (it contains
+  the announcement already).
+- Nothing is posted when `announcement` is empty.
+- Any value other than `true` (e.g. `"yes"`) counts as `false`; the bot logs a warning.
 
 Example of an announcement with several lines:
 
@@ -239,6 +258,57 @@ talking, it sends the `[roger_tone]` beep in the same channel.
 - `--once` does not listen; it only sends one beacon beep (also with `interval = 0`, and
   without waiting for a `clock_mode` minute).
 
+## Voice history
+
+With `[history] enabled = true`, the bot listens to its channel and records each
+transmission in an SQLite file. The roger beep can be on or off.
+
+- **What counts as a transmission:** the same `[roger]` settings as for the roger beep
+  (`hang_time`, `min_transmission`, `voice_level_db`, `ignore_users`, `link_channel`),
+  but for **each speaker separately**: two people talking at the same time give two
+  rows. Push-to-talk clicks and very short transmissions are not recorded.
+- **The file:** `history.sqlite` in the folder of the config file, or `[history] file`
+  (a relative path is relative to the folder of the config file).
+  The bot creates it when it is missing. If it cannot be created or written (missing
+  folder, no write permission), the bot logs a warning and keeps beeping without
+  history. Rows older than `keep_days` are deleted at start and once a day.
+- **Write access:** the service user needs write access to the **folder** of the file
+  (SQLite creates a temporary journal file next to it), and the systemd unit must allow
+  writing there, because `ProtectSystem=strict` makes the whole file system read-only
+  for the service:
+  - manual install: `file = "data/history.sqlite"`, a `data` folder owned by the service
+    user and `ReadWritePaths=APP_DIR/data` in the unit; or
+    `file = "/var/lib/mumble-beacon/history.sqlite"` and `StateDirectory=mumble-beacon`
+    (step by step in [docs/manual-install.md](docs/manual-install.md#voice-history-file)).
+    Avoid the file directly next to `config.toml`: the service would need write access
+    to its own code folder,
+  - `install.sh` layout: the configs are in `/etc`, which stays read-only; use
+    `file = "/var/lib/mumble-beacon/<name>.sqlite"` (the unit creates
+    `/var/lib/mumble-beacon` for the service user with `StateDirectory=`).
+- **Privacy:** the file stores who talked and when. Everyone in the channel can hear
+  this anyway, but it is now kept for `keep_days`.
+
+Table `transmissions`, one row per transmission:
+
+| Column | Example | Meaning |
+|---|---|---|
+| `id` | `1` | Row number |
+| `started_at` | `2026-12-23 14:05:09.120+07:00` | Start, in `[beacon] time_zone`, with the UTC offset |
+| `started_unix` | `1798009509.12` | The same moment as Unix time (used for queries) |
+| `speaker` | `Alice` | User name |
+| `user_id` | `42` | Registered user id; empty (NULL) if not registered |
+| `channel` | `Beacon` | Channel of the speaker (differs with linked channels) |
+| `duration` | `12.4` | Seconds from the first to the last audio with sound |
+| `sound` | `9.8` | Seconds of audio at or above `voice_level_db` |
+| `level_db` | `-31.5` | Average level of that audio in dBFS |
+
+Read it with the `sqlite3` command (package `sqlite`), e.g.:
+
+```bash
+sqlite3 -header -column history.sqlite \
+  "SELECT started_at, speaker, duration FROM transmissions ORDER BY id DESC LIMIT 20"
+```
+
 ## Chat commands
 
 With `[chat] command_enabled = true`, the bot answers these chat messages:
@@ -247,11 +317,37 @@ With `[chat] command_enabled = true`, the bot answers these chat messages:
 |---|---|
 | `/date` | Date and time, e.g. `2026-12-19 14:05:09 +07` |
 | `/help` | List of commands, one per line |
+| `/history [min]` | Who talked in the last `min` minutes (1-60, default 10); only with `[history] enabled` |
 | `/status` | Time of the next beacon, how long the bot has been running and connected |
-| `/version` | Version of the bot, e.g. `mumble-beacon 0.3.0` |
+| `/version` | Version of the bot, e.g. `mumble-beacon 0.4.0` |
+
+`/history` reply, e.g. for `/history` at 14:10:09 (shown as a table in Mumble):
+
+```
+Voice history, last 10 min (14:00:09 - 14:10:09):
+| Time     | Speaker | Duration | Sound  |  dBFS |
+| 14:07:02 | Alice   |   25.0 s | 20.0 s | -20.0 |
+| 14:03:40 | Bob     |    3.1 s |  2.0 s | -35.0 |
+| 14:01:12 | Alice   |   12.4 s |  9.8 s | -28.5 |
+3 transmissions, 40.5 s in total, 31.8 s of sound
+```
+
+- Newest first; user names are shown in **bold**. **Duration**: from the first to the
+  last audio with voice; **Sound**: seconds of that audio at or above `voice_level_db`;
+  **dBFS**: average level of that audio (0 = loudest possible; speech is usually about
+  -20 to -40; see [Voice history](#voice-history)).
+- It lists transmissions that **started** in the time before the command was sent, at
+  most the newest 30 (fewer with very long user names, so that the reply stays below the
+  server's message limit), with a note how many older ones are not shown. The total
+  line counts all of them. A transmission that is
+  still going on is not listed yet.
+- A wrong value (`/history 0`, `/history 90`, `/history abc`) gets a short usage reply.
+
+Notes for all commands:
 
 - Upper and lower case are the same (`/Version`, `/VERSION`). The message must contain
-  only the command. Other messages and unknown commands are ignored.
+  only the command (and for `/history` one number). Other messages and unknown commands
+  are ignored.
 - A command in the bot's channel is answered in the channel, a private message to the
   bot is answered privately. The reply comes about 1 second later.
 - Everybody who can write to the bot can use the commands. The bot sends at most one

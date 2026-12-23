@@ -3,15 +3,17 @@
 The schedule is an interval, or fixed minutes of every hour (clock mode, schedule.py).
 
 Optionally it also listens to the channel and sends a roger beep when a
-transmission ends (see roger.py), and answers chat commands (see chat.py).
+transmission ends (see roger.py), records who talked in an SQLite file (see
+history.py), and answers chat commands (see chat.py).
 
 Threads: pymumble runs its own (daemon) thread for the socket, the audio sending
 and the callbacks. The main thread runs BeaconBot._loop(), which only polls the
 connection state; it never blocks in pymumble while disconnected, so a stop
 request (SIGTERM) is handled within a second. Only the main thread sends audio
-(beacon and roger beep), the startup chat message and chat replies; the sound callback
-of the pymumble thread only records the time of each received packet, and the chat
-callback only queues the command.
+(beacon and roger beep), the chat messages and chat replies, and only the main
+thread uses the history file. The sound callback of the pymumble thread only records
+the time and level of each received packet, the chat callback only queues the
+command, and the user callbacks only note when a user entered the channel.
 """
 
 from __future__ import annotations
@@ -26,10 +28,11 @@ from datetime import datetime
 from typing import Any, Callable
 
 from . import __version__, compat
-from .chat import COMMANDS, BotStatus, parse_command, reply_text
+from .chat import COMMANDS, HISTORY_COMMAND, BotStatus, accepts, parse_command, reply_text
 from .compat import MumbleClient
 from .config import VALID_PACKET_MS, Config, ToneConfig
 from .exit_codes import EXIT_FAILURE, EXIT_OK
+from .history import HistoryEntry, HistoryError, HistoryStore, SpeakerTracker, Talk
 from .roger import RogerMonitor, pcm_level_db
 from .schedule import load_time_zone, next_clock_time
 from .targets import ROOT_CHANNEL_ID, Target, create_target, current_channel_id
@@ -56,6 +59,7 @@ SEND_POLL = 0.05                 # --once: polling the sound buffer
 SEND_TIMEOUT_MARGIN = 5.0        # --once: extra time to send the beep, on top of its length
 SOCKET_FLUSH_DELAY = 0.5         # --once: let the last packet leave the socket before closing
 CLOCK_TOLERANCE = 0.1            # clock mode: follow the system clock when it is off by more
+HISTORY_CLEANUP_EVERY = 86400.0  # delete history rows older than [history] keep_days this often
 
 wall_clock = time.time           # its own name, so that tests can set the time of day
 
@@ -67,8 +71,10 @@ class _ReceivedCommand:
     """A chat command that waits for its reply."""
 
     command: str
+    argument: str | None
     sender: str
     received: float        # time.monotonic()
+    received_wall: float   # the same moment as Unix time (window of /history)
     channel_id: int | None  # reply to this channel, or ...
     session: int | None     # ... privately to this user
 
@@ -97,8 +103,15 @@ class BeaconBot:
         self._beacon_on = cfg.beacon_enabled()
         self._clock_minutes: list[int] = cfg.beacon.clock_mode or []  # empty: interval mode
         self._zone = load_time_zone(cfg.beacon.time_zone)
+        # Set by run(): the voice history only exists while listening (not in --once).
+        self.tracker: SpeakerTracker | None = None
+        self.history: HistoryStore | None = None   # None also if the file cannot be used
+        self._history_error_logged = False
+        self._next_history_cleanup = 0.0
         # Set by run(): chat commands are not answered in --once and --register.
         self._chat_on = False
+        self._available_commands = tuple(name for name in COMMANDS
+                                         if name != HISTORY_COMMAND or cfg.history.enabled)
         self._commands: deque[_ReceivedCommand] = deque()  # filled by the chat callback
         self._last_reply = float("-inf")
         self._started = self._connected_since = time.monotonic()
@@ -119,6 +132,11 @@ class BeaconBot:
         self._next_channel_check = 0.0
         self._announce_pending = False               # startup chat message not sent yet
         self._announce_at: float | None = None       # when to send it (None: not scheduled)
+        # [chat] announce_when_login: time.monotonic() when a user last entered the
+        # channel (written by the pymumble thread) and the last entry already announced.
+        self._announce_logins = False
+        self._user_entered: float | None = None
+        self._entry_handled: float | None = None
         self._disconnected_since: float | None = None
         self._last_not_connected_warning = 0.0
 
@@ -147,7 +165,14 @@ class BeaconBot:
             self.roger = RogerMonitor(self.cfg.roger.hang_time,
                                       self.cfg.roger.min_transmission,
                                       self.cfg.roger.voice_level_db)
+        if self.cfg.history.enabled and not once:
+            self.tracker = SpeakerTracker(self.cfg.roger.hang_time,
+                                          self.cfg.roger.min_transmission,
+                                          self.cfg.roger.voice_level_db)
+            self._open_history()
         self._chat_on = self.cfg.chat.command_enabled and not once
+        self._announce_logins = (self.cfg.chat.announce_when_login and not once
+                                 and bool(self.cfg.chat.announcement))
         self._started = time.monotonic()
         self._connect()
         self._log_start()
@@ -155,6 +180,7 @@ class BeaconBot:
             return self._loop(once)
         finally:
             self._disconnect()
+            self._close_history()
 
     def register(self, timeout: float = CONNECT_TIMEOUT) -> int:
         """Connect, register the bot's user name and certificate on the server, disconnect.
@@ -177,7 +203,7 @@ class BeaconBot:
         m = self._factory(self.cfg)
         m.set_application_string(VERSION_TEXT)
         m.set_codec_profile(self.cfg.audio.codec_profile)
-        if self.roger is not None:
+        if self.roger is not None or self.tracker is not None:
             # Callback first: without one, pymumble keeps every decoded packet in a
             # queue that nobody reads.
             m.callbacks.set_callback(compat.CLBK_SOUND_RECEIVED, self._on_sound_received)
@@ -186,6 +212,9 @@ class BeaconBot:
             m.set_receive_sound(False)  # no Opus decoding of other users' audio
         if self._chat_on:
             m.callbacks.set_callback(compat.CLBK_TEXT_RECEIVED, self._on_text_received)
+        if self._announce_logins:
+            m.callbacks.set_callback(compat.CLBK_USER_CREATED, self._on_user_created)
+            m.callbacks.set_callback(compat.CLBK_USER_UPDATED, self._on_user_updated)
         m.callbacks.set_callback(compat.CLBK_CONNECTED, self._on_connected)
         m.callbacks.set_callback(compat.CLBK_DISCONNECTED, self._on_disconnected)
         m.callbacks.set_callback(compat.CLBK_PERMISSION_DENIED, self._on_permission_denied)
@@ -225,16 +254,23 @@ class BeaconBot:
     def _on_sound_received(self, user: dict, chunk: Any) -> None:  # pymumble thread
         """Called for every received voice packet while listening."""
         try:
-            if self._counts_for_roger(user, chunk):
-                self.roger.on_audio(user.get("name", "?"), time.monotonic(),
-                                    chunk.duration, pcm_level_db(chunk.pcm))
+            if not self._counts_as_speech(user, chunk):
+                return
+            now, level = time.monotonic(), pcm_level_db(chunk.pcm)
+            name = user.get("name", "?")
+            if self.roger is not None:
+                self.roger.on_audio(name, now, chunk.duration, level)
+            if self.tracker is not None:
+                self.tracker.on_audio(user.get("session", 0), name, user.get("user_id"),
+                                      user.get("channel_id", ROOT_CHANNEL_ID), now,
+                                      wall_clock(), chunk.duration, level)
         except Exception:  # an error here must not end the pymumble thread
             if not self._sound_error_logged:
                 self._sound_error_logged = True
                 log.exception("error while handling received audio (logged only once)")
 
-    def _counts_for_roger(self, user: dict, chunk: Any) -> bool:
-        """True if this packet is normal speech that the roger beep should answer."""
+    def _counts_as_speech(self, user: dict, chunk: Any) -> bool:
+        """True if this packet is normal speech for the roger beep and the history."""
         if chunk.target != compat.AUDIO_TARGET_NORMAL:
             return False  # whisper or shout, not speech in the channel
         if user.get("name", "").casefold() in self._ignored_users:
@@ -249,7 +285,7 @@ class BeaconBot:
     def _on_text_received(self, message: Any) -> None:
         """Queue a chat command for the main loop; ignore every other message."""
         command = parse_command(message.message)
-        if command not in COMMANDS:
+        if command is None or not accepts(command, self._available_commands):
             return  # normal chat, or a command for another bot
         sender = self.mumble.users.get(message.actor)
         if sender is None or message.actor == self.mumble.users.myself_session:
@@ -262,10 +298,40 @@ class BeaconBot:
         else:
             session = message.actor  # private message: reply privately
         if len(self._commands) >= MAX_WAITING_COMMANDS:
-            log.debug("too many chat commands; /%s dropped", command)
+            log.debug("too many chat commands; /%s dropped", command.name)
             return
-        self._commands.append(_ReceivedCommand(command, sender.get("name", "?"),
-                                               time.monotonic(), channel_id, session))
+        self._commands.append(_ReceivedCommand(command.name, command.argument,
+                                               sender.get("name", "?"), time.monotonic(),
+                                               wall_clock(), channel_id, session))
+
+    # `user` is a pymumble User (a dict), `actions` the changed fields.
+    def _on_user_created(self, user: dict) -> None:  # pymumble thread
+        """A user connected to the server (also called for each user while logging in)."""
+        try:
+            self._note_user_entry(user, user.get("channel_id", ROOT_CHANNEL_ID))
+        except Exception:  # an error here must not end the pymumble thread
+            log.exception("error while handling a new user")
+
+    def _on_user_updated(self, user: dict, actions: dict) -> None:  # pymumble thread
+        """A user changed; only a move to another channel matters here."""
+        try:
+            if "channel_id" in actions:
+                self._note_user_entry(user, actions["channel_id"])
+        except Exception:  # an error here must not end the pymumble thread
+            log.exception("error while handling a user update")
+
+    def _note_user_entry(self, user: dict, channel_id: int) -> None:
+        """[chat] announce_when_login: remember when a user entered the bot's channel."""
+        # While logging in, pymumble creates all users that are already on the server
+        # before the connection counts as connected: they did not just enter.
+        if not self._is_connected():
+            return
+        if user.get("session") == self.mumble.users.myself_session:
+            return
+        if user.get("name", "").casefold() in self._ignored_users:
+            return
+        if channel_id == current_channel_id(self.mumble):
+            self._user_entered = time.monotonic()
 
     def _server_address(self) -> str:
         return f"{self.cfg.server.host}:{self.cfg.server.port}"
@@ -304,8 +370,16 @@ class BeaconBot:
                      roger.hang_time, roger.min_transmission, roger.voice_level_db,
                      "yes" if roger.link_channel else "no",
                      "skip" if roger.skip_beacon else "play", len(self._ignored_users))
+        if self.tracker is not None:
+            log.info("voice history: %s, rows kept %s", self.cfg.history.file,
+                     f"{self.cfg.history.keep_days} days" if self.cfg.history.keep_days
+                     else "forever")
+        if self._announce_logins:
+            log.info("announcement: also %.0f s after users enter the channel",
+                     self.cfg.beacon.start_delay)
         if self._chat_on:
-            log.info("chat commands: %s", ", ".join(f"/{name}" for name in COMMANDS))
+            log.info("chat commands: %s",
+                     ", ".join(f"/{name}" for name in self._available_commands))
 
     # ------------------------------------------------------------------ per-connection setup
 
@@ -316,7 +390,11 @@ class BeaconBot:
         self.target.reset(self.mumble)
         if self.roger is not None:
             self.roger.reset()  # pymumble has new user objects; old timings are void
+        if self.tracker is not None:
+            # Session ids change with the connection: end the open transmissions now.
+            self._write_history(self.tracker.flush())
         self._commands.clear()  # their session ids belong to the old connection
+        self._entry_handled = self._user_entered  # entries before the reconnect are void
 
     def _apply_audio_settings(self) -> None:
         m, audio = self.mumble, self.cfg.audio
@@ -373,10 +451,13 @@ class BeaconBot:
                 continue
 
             self._roger_if_due()
+            self._record_history()
             self._return_to_channel_if_due()
             self._follow_clock_change()
             self._announce_if_due()
+            self._announce_to_new_users_if_due()
             self._reply_to_chat_if_due()
+            self._clean_up_history_if_due()
             exit_code = self._beep_if_due(once)
             if exit_code is not None:
                 return exit_code
@@ -452,6 +533,7 @@ class BeaconBot:
             return
         self._announce_pending = False
         self._announce_at = None
+        self._entry_handled = self._user_entered  # they see the announcement now
         first_line = html.escape(startup_line(self.cfg, self.roger is not None))
         message = first_line
         if self.cfg.chat.announcement:
@@ -467,6 +549,35 @@ class BeaconBot:
                 log.info("startup message sent to %s", self.target.describe())
         except Exception as e:  # pymumble error; the bot keeps running
             log.warning("could not send the startup message: %s", e)
+
+    def _announce_to_new_users_if_due(self) -> None:
+        """[chat] announce_when_login: post the announcement start_delay after the last
+        user entered the channel (every entry restarts the delay)."""
+        entered = self._user_entered
+        if not self._announce_logins or entered is None or entered == self._entry_handled:
+            return
+        if self._announce_pending:  # the startup message comes and has the announcement
+            self._entry_handled = entered
+            return
+        if time.monotonic() < entered + self.cfg.beacon.start_delay:
+            return
+        self._entry_handled = entered
+        message = self.cfg.chat.announcement
+        if not self.target.is_ready(self.mumble):
+            log.debug("users entered, but the bot is not in %s; announcement skipped",
+                      self.target.describe())
+            return
+        limit = text_limit(self.mumble, message)
+        if limit and len(message) > limit:
+            log.warning("[chat] announcement (%d characters) is longer than the server "
+                        "allows (%d); not sent", len(message), limit)
+            return
+        try:
+            if self.target.send_text(self.mumble, message):
+                log.info("announcement sent to %s for users who entered",
+                         self.target.describe())
+        except Exception as e:  # pymumble error; the bot keeps running
+            log.warning("could not send the announcement: %s", e)
 
     def _roger_if_due(self) -> None:
         """Send the roger beep when a long enough transmission has ended."""
@@ -492,16 +603,85 @@ class BeaconBot:
             return
         self._last_reply = now
         waiting = self._commands.popleft()
-        compat.send_text(self.mumble, reply_text(waiting.command, self._status(now)),
+        if waiting.command == HISTORY_COMMAND:
+            self._record_history()  # transmissions that just ended belong in the reply
+        status = self._status(now, received=waiting.received_wall)
+        compat.send_text(self.mumble, reply_text(waiting.command, status, waiting.argument),
                          channel_id=waiting.channel_id, session=waiting.session)
         log.info("chat command /%s from %s answered", waiting.command, waiting.sender)
 
-    def _status(self, now: float) -> BotStatus:
+    def _status(self, now: float, received: float | None = None) -> BotStatus:
         wall = wall_clock()
         return BotStatus(
             version=VERSION_TEXT, now=wall, zone=self._zone,
             next_beacon=None if self._next_beep is None else wall + self._next_beep - now,
-            running=now - self._started, connected=now - self._connected_since)
+            running=now - self._started, connected=now - self._connected_since,
+            commands=self._available_commands, received=received,
+            history=self._query_history if self.history is not None else None)
+
+    # ------------------------------------------------------------------ voice history
+
+    def _open_history(self) -> None:
+        """Open (or create) the history file. On failure the bot runs without history."""
+        try:
+            self.history = HistoryStore(self.cfg.history.file, self._zone)
+        except HistoryError as e:
+            log.warning("voice history off: %s (check the folder and its permissions)", e)
+            return
+        log.info("voice history: %s %s", "created" if self.history.created else "opened",
+                 self.cfg.history.file)
+        self._clean_up_history_if_due()
+
+    def _record_history(self) -> None:
+        """Write the transmissions that ended."""
+        if self.tracker is not None:
+            self._write_history(self.tracker.poll(time.monotonic()))
+
+    def _write_history(self, talks: list[Talk]) -> None:
+        if self.history is None:
+            return  # the file could not be opened; the talks are dropped
+        for talk in talks:
+            channel = self.mumble.channels.get(talk.channel_id) if self.mumble else None
+            try:
+                self.history.add(talk, channel["name"] if channel else str(talk.channel_id))
+                self._history_error_logged = False
+            except HistoryError as e:
+                if not self._history_error_logged:  # not once per transmission
+                    self._history_error_logged = True
+                    log.warning("%s", e)
+                continue
+            log.debug("history: %s talked %.1f s (%.1f s of sound)",
+                      talk.speaker, talk.duration, talk.sound)
+
+    def _query_history(self, since: float, until: float) -> list[HistoryEntry]:
+        try:
+            return self.history.query(since, until)
+        except HistoryError as e:
+            log.warning("%s", e)
+            return []
+
+    def _clean_up_history_if_due(self) -> None:
+        """Delete rows older than [history] keep_days, at the start and once a day."""
+        keep_days = self.cfg.history.keep_days
+        now = time.monotonic()
+        if self.history is None or not keep_days or now < self._next_history_cleanup:
+            return
+        self._next_history_cleanup = now + HISTORY_CLEANUP_EVERY
+        try:
+            deleted = self.history.delete_before(wall_clock() - keep_days * 86400)
+        except HistoryError as e:
+            log.warning("%s", e)
+            return
+        if deleted:
+            log.info("voice history: %d rows older than %d days deleted", deleted, keep_days)
+
+    def _close_history(self) -> None:
+        """At the end of run(): write the open transmissions and close the file."""
+        if self.tracker is not None:
+            self._write_history(self.tracker.flush())
+        if self.history is not None:
+            self.history.close()
+            self.history = None
 
     def _beep_if_due(self, once: bool) -> int | None:
         """Send the beep when it is due. Returns an exit code when the run should end."""
@@ -592,7 +772,12 @@ class BeaconBot:
             longest = ROGER_POLL
         else:
             longest = CHAT_POLL if self._chat_on else MAX_SLEEP
-        due = [t for t in (self._next_beep, self._announce_at) if t is not None]
+        login = self._user_entered
+        if login is not None and login != self._entry_handled:
+            login += self.cfg.beacon.start_delay
+        else:
+            login = None
+        due = [t for t in (self._next_beep, self._announce_at, login) if t is not None]
         if not due:
             self.stop_event.wait(longest)
             return
@@ -656,7 +841,7 @@ class BeaconBot:
 
 def startup_line(cfg: Config, roger_on: bool) -> str:
     """First line of the startup chat message (plain text), e.g.
-    "mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON"."""
+    "mumble-beacon 0.4.0 started: Beacon every 60 s, Roger beep ON"."""
     if cfg.beacon.clock_mode:
         beacon = f"Beacon every hour at minute {', '.join(map(str, cfg.beacon.clock_mode))}"
     elif cfg.beacon_enabled():

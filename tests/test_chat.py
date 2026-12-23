@@ -6,7 +6,10 @@ from unittest import mock
 import pytest
 
 from beacon import __version__, bot as bot_module, compat
-from beacon.chat import BotStatus, COMMANDS, format_duration, parse_command, reply_text
+from beacon.chat import (BotStatus, COMMANDS, ParsedCommand, accepts, format_duration,
+                         parse_command, reply_text)
+from beacon import chat as bot_chat
+from beacon.history import HistoryEntry
 from beacon.exit_codes import EXIT_OK
 from beacon.schedule import load_time_zone
 
@@ -20,17 +23,22 @@ STATUS = BotStatus(version="mumble-beacon 1.2.3", now=FULL_HOUR + 9.9,
 
 
 @pytest.mark.parametrize("message, command", [
-    ("/version", "version"),
-    ("/VERSION", "version"),
-    ("/Version", "version"),
-    ("  /date \n", "date"),
-    ("<p>/date</p>", "date"),
-    ("&#47;date&nbsp;", "date"),
-    ("/unknown", "unknown"),
+    ("/version", ("version", None)),
+    ("/VERSION", ("version", None)),
+    ("/Version", ("version", None)),
+    ("  /date \n", ("date", None)),
+    ("<p>/date</p>", ("date", None)),
+    ("&#47;date&nbsp;", ("date", None)),
+    ("/unknown", ("unknown", None)),
+    ("/history 30", ("history", "30")),
+    ("/History   5 ", ("history", "5")),
+    ("<p>/history&nbsp;15</p>", ("history", "15")),
+    ("/history abc", ("history", "abc")),
+    ("/date now", ("date", "now")),
+    ("/history 30 40", None),
     ("version", None),
     ("/", None),
     ("//date", None),
-    ("/date now", None),
     ("say /date", None),
     ("/date2", None),
     ("/dat\u00e9", None),
@@ -38,7 +46,25 @@ STATUS = BotStatus(version="mumble-beacon 1.2.3", now=FULL_HOUR + 9.9,
     ("/" + "a" * 2000, None),
 ])
 def test_parse_command(message, command):
-    assert parse_command(message) == command
+    assert parse_command(message) == (ParsedCommand(*command) if command else None)
+
+
+@pytest.mark.parametrize("command, answered", [
+    (ParsedCommand("date"), True),
+    (ParsedCommand("date", "now"), False),       # takes no argument: not for this bot
+    (ParsedCommand("history"), True),
+    (ParsedCommand("history", "abc"), True),     # answered with the usage text
+    (ParsedCommand("unknown"), False),
+])
+def test_accepts(command, answered):
+    assert accepts(command, tuple(COMMANDS)) is answered
+
+
+def test_history_is_not_answered_when_not_available():
+    available = tuple(name for name in COMMANDS if name != "history")
+    assert not accepts(ParsedCommand("history"), available)
+    status = BotStatus("v", FULL_HOUR, timezone.utc, None, 0, 0, commands=available)
+    assert "/history" not in reply_text("help", status)
 
 
 def test_huge_message_is_rejected_quickly():
@@ -57,6 +83,7 @@ def test_replies():
         "Commands:",
         "/date - date and time",
         "/help - this list",
+        "/history [min] - who talked in the last min minutes (default 10, max 60)",
         "/status - next beacon and uptime",
         "/version - version of the bot",
     ]
@@ -71,6 +98,88 @@ def test_status_without_beacon_and_utc():
 def test_replies_have_no_html_except_line_breaks():
     for name in COMMANDS:
         assert not set("<>&\n") & set(reply_text(name, STATUS).replace("<br/>", ""))
+
+
+def history_status(entries, received=FULL_HOUR + 600):
+    """STATUS (Bangkok time) with a history lookup that filters `entries`."""
+    calls = []
+
+    def lookup(since, until):
+        calls.append((since, until))
+        return [e for e in entries if since <= e.started <= until]
+
+    status = BotStatus("v", received + 1.2, load_time_zone("Asia/Bangkok"), None, 0, 0,
+                       received=received, history=lookup)
+    return status, calls
+
+
+TABLE_HEAD = ('<table border="1" cellspacing="0" cellpadding="3">'
+              "<tr><th>Time</th><th>Speaker</th><th>Duration</th><th>Sound</th><th>dBFS</th></tr>")
+
+
+def row(time, name, duration, sound, level):
+    return (f"<tr><td>{time}</td><td><b>{name}</b></td><td align=\"right\">{duration} s</td>"
+            f"<td align=\"right\">{sound} s</td><td align=\"right\">{level}</td></tr>")
+
+
+def test_history_reply_default_ten_minutes():
+    entries = [HistoryEntry(FULL_HOUR - 5, "Early", 3.0, 2.0, -30.0),     # before the window
+               HistoryEntry(FULL_HOUR + 72, "Alice", 12.44, 9.81, -28.46),
+               HistoryEntry(FULL_HOUR + 220, "Bob <&>", 3.06, 2.0, -35.0),
+               HistoryEntry(FULL_HOUR + 422, "Alice", 25.0, 20.04, -20.0)]
+    status, calls = history_status(entries)
+    assert reply_text("history", status) == (
+        "Voice history, last 10 min (15:00:00 - 15:10:00):" + TABLE_HEAD
+        + row("15:07:02", "Alice", "25.0", "20.0", "-20.0")         # newest first
+        + row("15:03:40", "Bob &lt;&amp;&gt;", "3.1", "2.0", "-35.0")
+        + row("15:01:12", "Alice", "12.4", "9.8", "-28.5")
+        + "</table>3 transmissions, 40.5 s in total, 31.9 s of sound")
+    assert calls == [(FULL_HOUR, FULL_HOUR + 600)]   # ends when the command was received
+
+
+def test_history_reply_minutes_and_empty():
+    status, calls = history_status([HistoryEntry(FULL_HOUR + 590, "Alice", 1.0, 0.6, -31.0)])
+    assert reply_text("history", status, "1") == (
+        "Voice history, last 1 min (15:09:00 - 15:10:00):" + TABLE_HEAD
+        + row("15:09:50", "Alice", "1.0", "0.6", "-31.0")
+        + "</table>1 transmission, 1.0 s in total, 0.6 s of sound")
+    assert reply_text("history", status, "60").startswith("Voice history, last 60 min (14:10:00")
+    assert calls[-1] == (FULL_HOUR - 3000, FULL_HOUR + 600)
+    empty, _ = history_status([])
+    assert reply_text("history", empty, "5") == "No voice in the last 5 min (15:05:00 - 15:10:00)"
+
+
+@pytest.mark.parametrize("argument", ["0", "61", "abc", "-5", "1.5", "100", "\u0662"])
+def test_history_usage_for_bad_minutes(argument):
+    status, calls = history_status([])
+    assert reply_text("history", status, argument) == (
+        "Usage: /history [minutes], 1-60 (default 10)")
+    assert calls == []
+
+
+def test_history_reply_shows_the_newest_rows_only():
+    entries = [HistoryEntry(FULL_HOUR + 10 * i, f"U{i}", 1.0, 0.5, -30.0) for i in range(35)]
+    text = reply_text("history", history_status(entries)[0])
+    rows = text.split("<tr>")[2:]                    # [0]: header text, [1]: column names
+    assert len(rows) == 30
+    assert "<b>U34</b>" in rows[0] and "<b>U5</b>" in rows[-1]   # newest first
+    assert text.endswith("</table>(5 older not shown)<br/>"
+                         "35 transmissions, 35.0 s in total, 17.5 s of sound")
+
+
+def test_history_reply_stays_short_with_long_names():
+    entries = [HistoryEntry(FULL_HOUR + 10 * i, "N" * 120, 1.0, 0.5, -30.0) for i in range(30)]
+    text = reply_text("history", history_status(entries)[0])
+    assert len(text) <= bot_chat.HISTORY_MAX_REPLY
+    shown = text.count("<tr>") - 1
+    assert 0 < shown < 30
+    assert f"({30 - shown} older not shown)" in text
+
+
+def test_history_not_available():
+    status = BotStatus("v", FULL_HOUR, timezone.utc, None, 0, 0)
+    assert reply_text("history", status) == (
+        "Voice history is not available (see the log of the bot)")
 
 
 def test_format_duration():
@@ -132,6 +241,39 @@ def test_filter_and_spacing(sent, monkeypatch):
         time.sleep(0.6)
         assert [(channel, session) for _, _, channel, session in sent] == [(None, BOB), (7, None)]
         assert sent[1][0] - sent[0][0] >= 0.3              # one after the other
+    finally:
+        stop_bot(bot, t)
+
+
+def test_history_command_in_the_bot(sent, tmp_path):
+    raw = {**RAW, "beacon": {"channels": ["Beacon"], "interval": 3600, "start_delay": 3600},
+           "chat": {"command_enabled": True},
+           "history": {"enabled": True, "file": str(tmp_path / "h.sqlite")}}
+    bot, fake = make_bot(raw)
+    fake.add_user(ALICE, "Alice", 7)
+    t, _ = run_in_thread(bot)
+    try:
+        assert wait_for(lambda: bot._next_beep is not None)
+        fake.talk(ALICE, 0.8)
+        fake.chat(ALICE, "/history 5", channel_id=[7])    # right after: still recorded
+        assert wait_for(lambda: sent, timeout=3)
+        text = sent[0][1]
+        assert text.startswith("Voice history, last 5 min (")
+        assert ('<td><b>Alice</b></td><td align="right">0.8 s</td>'
+                '<td align="right">0.8 s</td><td align="right">-25.0</td>') in text
+        assert text.endswith("</table>1 transmission, 0.8 s in total, 0.8 s of sound")
+    finally:
+        stop_bot(bot, t)
+
+
+def test_history_command_is_ignored_without_history(sent):
+    bot, fake, t = start_chat_bot()
+    try:
+        fake.chat(ALICE, "/history", channel_id=[7])
+        fake.chat(ALICE, "/help", channel_id=[7])
+        assert wait_for(lambda: sent, timeout=3)
+        time.sleep(1.3)
+        assert len(sent) == 1 and "/history" not in sent[0][1]
     finally:
         stop_bot(bot, t)
 

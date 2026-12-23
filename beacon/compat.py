@@ -27,6 +27,8 @@ CLBK_CONNECTED = "connected"
 CLBK_DISCONNECTED = "disconnected"
 CLBK_SOUND_RECEIVED = "sound_received"
 CLBK_TEXT_RECEIVED = "text_received"
+CLBK_USER_CREATED = "user_created"
+CLBK_USER_UPDATED = "user_updated"
 CLBK_PERMISSION_DENIED = "permission_denied"
 
 # PermissionDenied.type "Permission": the `permission` field is one ACL bit.

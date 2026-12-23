@@ -225,8 +225,23 @@ class FakeMumble:
         """The server refuses an action (sends PermissionDenied)."""
         self.callbacks[compat.CLBK_PERMISSION_DENIED](denial)
 
-    def add_user(self, session, name, channel_id):
+    def add_user(self, session, name, channel_id, user_id=None):
         self.users[session] = {"session": session, "name": name, "channel_id": channel_id}
+        if user_id is not None:
+            self.users[session]["user_id"] = user_id  # registered user
+
+    def user_joins(self, session, name, channel_id):
+        """A user connects to the server (pymumble: USER_CREATED callback)."""
+        self.add_user(session, name, channel_id)
+        if compat.CLBK_USER_CREATED in self.callbacks:
+            self.callbacks[compat.CLBK_USER_CREATED](self.users[session])
+
+    def user_moves(self, session, channel_id):
+        """A user moves to another channel (pymumble: USER_UPDATED with the changes)."""
+        self.users[session]["channel_id"] = channel_id
+        if compat.CLBK_USER_UPDATED in self.callbacks:
+            self.callbacks[compat.CLBK_USER_UPDATED](self.users[session],
+                                                     {"channel_id": channel_id})
 
     def chat(self, actor, message, **to):
         """Receive a chat message; `to`: channel_id=[..], tree_id=[..] or session=[..]."""

@@ -42,6 +42,8 @@ gap = 0.15                   # seconds of silence between repeated beeps
 [roger]
 # Roger beep: the bot listens to the channel and beeps when someone stops talking.
 # Not active with --once.
+# hang_time, min_transmission, voice_level_db, ignore_users and link_channel also
+# decide what [history] records, even when the roger beep is off (enabled = false).
 enabled = false
 hang_time = 0.3              # seconds without voice packets that end a transmission
 min_transmission = 0.5       # seconds of sound needed for a roger beep (filters clicks and other bots' beeps)
@@ -71,7 +73,7 @@ codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdela
 
 [chat]
 # start_delay seconds after the service starts, the bot posts one chat message in its
-# channel, e.g. "mumble-beacon 0.3.0 started: Beacon every 60 s, Roger beep ON".
+# channel, e.g. "mumble-beacon 0.4.0 started: Beacon every 60 s, Roger beep ON".
 # It is not repeated after a reconnect. The bot needs the "Text message" permission.
 # announcement: extra text, added on a new line of that message. HTML is allowed
 # (<b>, <a href="...">, <br> for line breaks; plain line breaks are not shown).
@@ -84,8 +86,23 @@ codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdela
 # Type /help to see the bot commands
 # """
 announcement = ""
-command_enabled = false      # true = answer chat commands: /date, /help, /status, /version
-                             # (/date and /status use [beacon] time_zone)
+announce_when_login = false  # true = post the announcement again start_delay seconds after
+                             # a user enters the bot's channel (connects into it or moves in);
+                             # each new entry restarts the delay. Any value other than true
+                             # counts as false. Users in [roger] ignore_users do not count.
+command_enabled = false      # true = answer chat commands: /date, /help, /history, /status,
+                             # /version (/history only with [history] enabled)
+                             # (/date, /history and /status use [beacon] time_zone)
+
+[history]
+# Voice history: record each transmission (who talked, when, how long) in an SQLite file.
+# /history [min] (chat command) shows the last min minutes (1-60, default 10).
+# Not active with --once.
+enabled = false
+file = "history.sqlite"      # relative = in the folder of this config file
+                             # (the service user needs write access to that folder;
+                             # see "Voice history" in README.md)
+keep_days = 90               # rows older than this are deleted daily; 0 = keep all
 
 [logging]
 level = "INFO"               # DEBUG shows every beep

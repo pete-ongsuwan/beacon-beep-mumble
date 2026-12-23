@@ -42,6 +42,10 @@ def test_defaults():
     assert cfg.roger.link_channel is True
     assert cfg.roger.voice_level_db == -40.0
     assert cfg.chat.announcement == ""
+    assert cfg.chat.announce_when_login is False
+    assert cfg.history.enabled is False
+    assert cfg.history.keep_days == 90
+    assert cfg.history.file == str(Path.cwd() / "history.sqlite")
     tone = cfg.roger_tone                       # two-tone default
     assert (tone.frequency, tone.duration) == ([800.0, 1200.0], [0.08, 0.1])
     assert (tone.volume, tone.fade_ms, tone.repeat, tone.gap) == (0.5, 5.0, 2, 0.04)
@@ -132,6 +136,26 @@ def test_chat_announcement_is_stripped_and_kept_as_html():
     assert cfg.chat.announcement == "<b>Net</b> &amp; more"
 
 
+@pytest.mark.parametrize("value, expected, warned", [
+    (True, True, False), (False, False, False),
+    ("yes", False, True), (1, False, True), ([], False, True),
+])
+def test_announce_when_login_falls_back_to_false(caplog, value, expected, warned):
+    cfg = parse_config(with_values("chat", announce_when_login=value))
+    assert cfg.chat.announce_when_login is expected
+    assert ("announce_when_login must be true or false" in caplog.text) is warned
+
+
+def test_history_file_is_relative_to_the_config_folder(tmp_path):
+    (tmp_path / "bot.toml").write_text('[server]\nhost = "x"\n[history]\nenabled = true\n')
+    assert load_config(tmp_path / "bot.toml").history.file == str(tmp_path / "history.sqlite")
+    elsewhere = tmp_path / "data" / "h.sqlite"
+    cfg = parse_config(with_values("history", file=str(elsewhere)), base_dir="/other")
+    assert cfg.history.file == str(elsewhere)               # absolute paths stay
+    cfg = parse_config(with_values("history", file=" data/h.sqlite "), base_dir=tmp_path)
+    assert cfg.history.file == str(elsewhere)
+
+
 def test_log_level_is_case_insensitive():
     assert parse_config(with_values("logging", level="debug")).logging.level == "DEBUG"
 
@@ -195,6 +219,11 @@ def test_log_level_is_case_insensitive():
     (with_values("audio", codec_profile="music"), "codec_profile"),
     (with_values("logging", level="LOUD"), "level must be"),
     (with_values("chat", announcement=1), "announcement must be of type str"),
+    (with_values("history", enabled="yes"), "[history] enabled must be of type bool"),
+    (with_values("history", file=" "), "[history] file must not be empty"),
+    (with_values("history", keep_days=-1), "keep_days must be 0-36500"),
+    (with_values("history", keep_days=1.5), "keep_days must be of type int"),
+    (with_values("history", path="x"), "[history] unknown key"),
     (with_values("chat", announce="x"), "[chat] unknown key"),
 ])
 def test_invalid(raw, message):
