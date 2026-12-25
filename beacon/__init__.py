@@ -2,4 +2,4 @@
 or at fixed minutes of every hour. It posts a chat message at startup.
 Optional: a roger beep when someone stops talking, and answers to chat commands."""
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"

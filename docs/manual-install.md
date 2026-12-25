@@ -270,8 +270,15 @@ beeping without history. Check:
 - the `ReadWritePaths=` or `StateDirectory=` line, and that you ran `daemon-reload`,
 - on SELinux systems: `sudo ausearch -m avc -ts recent | grep mumble`.
 
-To read the history, see [Voice history in the README](../README.md#voice-history).
-Members of `SHARED_GROUP` can read the file in A; in B, use `sudo`.
+To read the history, run the bot's `--history` option as the service user (A and B):
+
+```bash
+sudo -u SERVICE_USER APP_DIR/.venv/bin/mumble-beacon --config APP_DIR/config.toml --history 20
+```
+
+It prints the newest 20 transmissions as a table (without a number: all of them), also
+while the service is running. More in [Voice history in the README](../README.md#voice-history).
+In A, members of `SHARED_GROUP` can also read the file without `sudo`.
 
 ## 6. SELinux (RHEL / Rocky / AlmaLinux)
 
@@ -408,20 +415,20 @@ computer and copy it to the server. PyPI works over IPv6, so `pip install` still
 
 ### Download and copy
 
-Each release has a tag (`v0.4.0`, ...); the newest code is on `main`:
+Each release has a tag (`v0.4.1`, ...); the newest code is on `main`:
 
 ```bash
 # on a computer that can reach GitHub (curl and scp also exist on Windows 10/11)
-curl -L -o beacon-beep-mumble-0.4.0.tar.gz \
-    https://github.com/pete-ongsuwan/beacon-beep-mumble/archive/refs/tags/v0.4.0.tar.gz
+curl -L -o beacon-beep-mumble-0.4.1.tar.gz \
+    https://github.com/pete-ongsuwan/beacon-beep-mumble/archive/refs/tags/v0.4.1.tar.gz
 # newest code instead of a release:
 #   .../beacon-beep-mumble/archive/refs/heads/main.tar.gz
 
-scp beacon-beep-mumble-0.4.0.tar.gz USER@SERVER:~/
+scp beacon-beep-mumble-0.4.1.tar.gz USER@SERVER:~/
 # an IPv6 address needs brackets:  scp FILE "USER@[2001:db8::10]:~/"
 ```
 
-The archive contains one top folder (`beacon-beep-mumble-0.4.0/`). It has no
+The archive contains one top folder (`beacon-beep-mumble-0.4.1/`). It has no
 `config.toml`, `.venv` or `.git`.
 
 ### First install from an archive
@@ -432,7 +439,7 @@ Unpack **directly into `APP_DIR`** (not into `/tmp` and then `mv`, see
 ```bash
 sudo mkdir -p APP_DIR
 sudo chown "$USER":SHARED_GROUP APP_DIR
-tar -xzf ~/beacon-beep-mumble-0.4.0.tar.gz -C APP_DIR --strip-components=1
+tar -xzf ~/beacon-beep-mumble-0.4.1.tar.gz -C APP_DIR --strip-components=1
 ```
 
 Then continue with the venv commands of [step 2](#2-clone-and-install) (from
@@ -447,7 +454,7 @@ the owner of `APP_DIR`, not as root:
 
 ```bash
 rm -rf ~/beacon-release && mkdir ~/beacon-release
-tar -xzf ~/beacon-beep-mumble-0.4.0.tar.gz -C ~/beacon-release --strip-components=1
+tar -xzf ~/beacon-beep-mumble-0.4.1.tar.gz -C ~/beacon-release --strip-components=1
 
 # preview first (-n): lists what would change, changes nothing
 rsync -rltn --delete --itemize-changes \

@@ -12,7 +12,8 @@ from arrival times: a real-server test showed 0.6 s of audio arriving within 0.0
 (network or server buffering). Arrival times only decide when a transmission ends.
 
 HistoryStore writes the transmissions into an SQLite file and reads them for the
-/history chat command.
+/history chat command. read_history() reads the whole file read-only, for the command
+line option `--history` (report.py formats it).
 
 Threads: SpeakerTracker.on_audio() runs in the pymumble thread, everything else in
 the main thread. The SQLite connection is created and used only in the main thread,
@@ -72,6 +73,52 @@ class HistoryEntry(NamedTuple):
     duration: float    # seconds
     sound: float       # seconds
     level_db: float    # average level of the sound, dBFS
+
+
+class HistoryRow(NamedTuple):
+    """One row with all stored data, for `mumble-beacon --history`."""
+
+    started: float     # Unix time
+    speaker: str
+    user_id: int | None
+    channel: str
+    duration: float    # seconds
+    sound: float       # seconds
+    level_db: float    # dBFS
+
+
+def read_history(path: str | Path, limit: int | None = None) -> tuple[list[HistoryRow], int]:
+    """Read the transmissions of a history file, newest first, without changing it.
+
+    Returns the rows (at most `limit`, None = all) and the number of rows in the file.
+    The file is opened read-only, so it is never created and can be read while the bot
+    writes to it. Raises HistoryError if it is missing, unreadable, not a history file
+    or made by a newer version.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise HistoryError(f"{path} does not exist")
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as e:
+        raise HistoryError(f"cannot open {path}: {e}") from None
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise HistoryError(f"{path} was made by a newer version of mumble-beacon "
+                               f"(schema {version}, this version knows {SCHEMA_VERSION})")
+        if version < 1:
+            raise HistoryError(f"{path} is not a mumble-beacon history file")
+        total = db.execute("SELECT COUNT(*) FROM transmissions").fetchone()[0]
+        rows = db.execute(
+            "SELECT started_unix, speaker, user_id, channel, duration, sound, level_db"
+            " FROM transmissions ORDER BY started_unix DESC, id DESC LIMIT ?",
+            (-1 if limit is None else limit,)).fetchall()
+    except sqlite3.Error as e:
+        raise HistoryError(f"cannot read {path}: {e}") from None
+    finally:
+        db.close()
+    return [HistoryRow(*row) for row in rows], total
 
 
 class _Open:

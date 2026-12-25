@@ -841,7 +841,7 @@ class BeaconBot:
 
 def startup_line(cfg: Config, roger_on: bool) -> str:
     """First line of the startup chat message (plain text), e.g.
-    "mumble-beacon 0.4.0 started: Beacon every 60 s, Roger beep ON"."""
+    "mumble-beacon 0.4.1 started: Beacon every 60 s, Roger beep ON"."""
     if cfg.beacon.clock_mode:
         beacon = f"Beacon every hour at minute {', '.join(map(str, cfg.beacon.clock_mode))}"
     elif cfg.beacon_enabled():

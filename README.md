@@ -133,7 +133,7 @@ server. If several channels have the same name, use the full path from the root.
 channel's chat, which every user in that channel can see:
 
 ```
-mumble-beacon 0.4.0 started: Beacon every 60 s, Roger beep ON
+mumble-beacon 0.4.1 started: Beacon every 60 s, Roger beep ON
 ```
 
 - `[chat] announcement` adds your own text on a new line of the same message.
@@ -302,7 +302,30 @@ Table `transmissions`, one row per transmission:
 | `sound` | `9.8` | Seconds of audio at or above `voice_level_db` |
 | `level_db` | `-31.5` | Average level of that audio in dBFS |
 
-Read it with the `sqlite3` command (package `sqlite`), e.g.:
+Show it as a markdown table, newest first, with the bot's own command (also while the
+service is running; it does not change the file):
+
+```bash
+mumble-beacon --config config.toml --history        # all rows
+mumble-beacon --config config.toml --history 20     # only the newest 20
+```
+
+```
+| Time                | Speaker | User ID | Channel | Duration |  Sound |  dBFS |
+|---------------------|---------|--------:|---------|---------:|-------:|------:|
+| 2026-12-23 14:07:02 | Alice   |      42 | Beacon  |   25.0 s | 20.0 s | -20.0 |
+| 2026-12-23 14:03:40 | Bob     |         | Ops     |    3.1 s |  2.0 s | -35.0 |
+```
+
+- It reads the `[history] file` of the config, also with `[history] enabled = false`.
+  Times use `[beacon] time_zone`; **User ID** is empty for users who are not registered.
+- The table goes to standard output and the total line (`2 transmissions, ...` or
+  `20 of 812 transmissions shown, ...`) to standard error, so
+  `--history > history.md` saves only the table.
+- A missing or unreadable file gives exit code 1 and a message; the file is never created.
+- Run it as a user who can read the file (e.g. `sudo -u SERVICE_USER ...`).
+
+Or read it with the `sqlite3` command (package `sqlite`), e.g.:
 
 ```bash
 sqlite3 -header -column history.sqlite \
@@ -319,7 +342,7 @@ With `[chat] command_enabled = true`, the bot answers these chat messages:
 | `/help` | List of commands, one per line |
 | `/history [min]` | Who talked in the last `min` minutes (1-60, default 10); only with `[history] enabled` |
 | `/status` | Time of the next beacon, how long the bot has been running and connected |
-| `/version` | Version of the bot, e.g. `mumble-beacon 0.4.0` |
+| `/version` | Version of the bot, e.g. `mumble-beacon 0.4.1` |
 
 `/history` reply, e.g. for `/history` at 14:10:09 (shown as a table in Mumble):
 
@@ -423,11 +446,17 @@ installs to `/opt/mumble-beacon`, which already has correct labels. More details
 ```
 mumble-beacon --config FILE              run (used by the service)
 mumble-beacon --config FILE --once       connect, send one beep, exit (gives up after 30 s)
-mumble-beacon --config FILE --check-config
-mumble-beacon --config FILE --register
+mumble-beacon --config FILE --check-config   validate the config, print it and exit
+mumble-beacon --config FILE --register       register the bot user (needs certfile)
+mumble-beacon --config FILE --history [N]    print the voice history (all rows or the newest N)
+mumble-beacon --version
 ```
 
-Exit codes: 0 OK, 1 connection or beep failed, 2 config error, 3 libopus not found
+Only one of `--check-config`, `--once`, `--register` and `--history` can be used at a time.
+`--check-config` and `--history` do not connect and do not need libopus.
+
+Exit codes: 0 OK, 1 connection or beep failed (or `--history` cannot read the file),
+2 config error or bad command line, 3 libopus not found
 ([beacon/exit_codes.py](beacon/exit_codes.py)).
 
 If the configured channel does not exist, the bot stays connected, logs

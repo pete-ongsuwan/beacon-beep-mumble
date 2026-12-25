@@ -73,7 +73,7 @@ codec_profile = "audio"      # Opus mode: "audio", "voip" or "restricted_lowdela
 
 [chat]
 # start_delay seconds after the service starts, the bot posts one chat message in its
-# channel, e.g. "mumble-beacon 0.4.0 started: Beacon every 60 s, Roger beep ON".
+# channel, e.g. "mumble-beacon 0.4.1 started: Beacon every 60 s, Roger beep ON".
 # It is not repeated after a reconnect. The bot needs the "Text message" permission.
 # announcement: extra text, added on a new line of that message. HTML is allowed
 # (<b>, <a href="...">, <br> for line breaks; plain line breaks are not shown).

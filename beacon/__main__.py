@@ -13,7 +13,7 @@ from typing import Callable
 
 from . import __version__
 from .config import Config, ConfigError, load_config
-from .exit_codes import EXIT_CONFIG_ERROR, EXIT_NO_OPUS, EXIT_OK
+from .exit_codes import EXIT_CONFIG_ERROR, EXIT_FAILURE, EXIT_NO_OPUS, EXIT_OK
 
 DEFAULT_CONFIG = "/etc/mumble-beacon/default.toml"
 
@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_config:
         _print_config(cfg)
         return EXIT_OK
+    if args.history is not None:   # 0 = no limit given
+        return _print_history(cfg, args.history or None)
 
     _setup_logging(cfg.logging.level)
     _install_thread_excepthook()
@@ -71,8 +73,36 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="connect, send one beep and exit (for testing)")
     mode.add_argument("--register", action="store_true",
                       help="register the bot user on the server (needs certfile) and exit")
+    mode.add_argument("--history", nargs="?", const=0, type=_positive_int, metavar="N",
+                      help="print the voice history ([history] file) as a markdown table, "
+                           "newest first: all rows, or only the newest N; then exit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
+
+
+def _positive_int(text: str) -> int:
+    if not (text.isascii() and text.isdigit()) or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number of 1 or more, not '{text}'")
+    return int(text)
+
+
+def _print_history(cfg: Config, limit: int | None) -> int:
+    """--history: works without libopus and while the service writes to the file."""
+    from .history import HistoryError, read_history
+    from .report import history_summary, history_table
+    from .schedule import load_time_zone
+
+    try:
+        rows, total = read_history(cfg.history.file, limit)
+    except HistoryError as e:
+        print(f"voice history: {e}", file=sys.stderr)
+        return EXIT_FAILURE
+    if not rows:
+        print(f"no transmissions recorded in {cfg.history.file}", file=sys.stderr)
+        return EXIT_OK
+    print(history_table(rows, load_time_zone(cfg.beacon.time_zone)), flush=True)
+    print(history_summary(rows, total), file=sys.stderr)
+    return EXIT_OK
 
 
 def _print_config(cfg: Config) -> None:

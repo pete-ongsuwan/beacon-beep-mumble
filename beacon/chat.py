@@ -45,7 +45,7 @@ HistoryLookup = Callable[[float, float], list[HistoryEntry]]
 class BotStatus:
     """What the replies need to know about the bot. Times are Unix timestamps."""
 
-    version: str                # e.g. "mumble-beacon 0.4.0"
+    version: str                # e.g. "mumble-beacon 0.4.1"
     now: float
     zone: tzinfo
     next_beacon: float | None   # None: no periodic beacon
